@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <input>
+        <net-file value="demo.net.xml" />
+        <route-files value="demo.rou.xml" />
+    </input>
+    <time>
+        <begin value="0" />
+        <end value="7200" />
+        <step-length value="0.5" />
+    </time>
+    <processing>
+        <time-to-teleport value="-1" />
+        <ignore-route-errors value="false" />
+    </processing>
+    <random_number>
+        <seed value="42" />
+    </random_number>
+</configuration>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edges>
+    <!-- The monitored arterial is normally eastbound; the scenario controller can drive one SUMO vehicle against this direction. -->
+    <edge id="e01_11" from="n01" to="n11" numLanes="2" speed="13.9" priority="3" />
+    <edge id="e11_21" from="n11" to="n21" numLanes="2" speed="13.9" priority="3" />
+    <edge id="e11_01" from="n11" to="n01" numLanes="2" speed="13.9" priority="3" />
+    <edge id="e21_11" from="n21" to="n11" numLanes="2" speed="13.9" priority="3" />
+
+    <!-- Side streets keep traffic in the test scene outside the monitored arterial's wrong-way region. -->
+    <edge id="n00_01" from="n00" to="n01" numLanes="1" speed="11.1" priority="2" />
+    <edge id="n01_02" from="n01" to="n02" numLanes="1" speed="11.1" priority="2" />
+    <edge id="n02_01" from="n02" to="n01" numLanes="1" speed="11.1" priority="2" />
+    <edge id="n01_00" from="n01" to="n00" numLanes="1" speed="11.1" priority="2" />
+    <edge id="n20_21" from="n20" to="n21" numLanes="1" speed="11.1" priority="2" />
+    <edge id="n21_22" from="n21" to="n22" numLanes="1" speed="11.1" priority="2" />
+    <edge id="n22_21" from="n22" to="n21" numLanes="1" speed="11.1" priority="2" />
+    <edge id="n21_20" from="n21" to="n20" numLanes="1" speed="11.1" priority="2" />
+
+    <edge id="w00_10" from="n00" to="n10" numLanes="1" speed="11.1" priority="2" />
+    <edge id="w10_20" from="n10" to="n20" numLanes="1" speed="11.1" priority="2" />
+    <edge id="w20_10" from="n20" to="n10" numLanes="1" speed="11.1" priority="2" />
+    <edge id="w10_00" from="n10" to="n00" numLanes="1" speed="11.1" priority="2" />
+</edges>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<routes>
+    <vType id="car" vClass="passenger" guiShape="passenger" length="4.5" maxSpeed="13.9" accel="2.6" decel="4.5" sigma="0.35" tau="1.1" />
+    <vType id="bus" vClass="bus" guiShape="bus" length="12" maxSpeed="11.1" accel="1.2" decel="4.0" sigma="0.35" tau="1.5" />
+    <vType id="truck" vClass="truck" guiShape="truck" length="8" maxSpeed="11.1" accel="1.1" decel="4.0" sigma="0.35" tau="1.5" />
+    <vType id="motorcycle" vClass="motorcycle" guiShape="motorcycle" length="2.2" maxSpeed="15.3" accel="3.0" decel="5.0" sigma="0.35" tau="1.0" />
+
+    <route id="eastbound" edges="e01_11 e11_21" />
+    <route id="northbound" edges="n00_01 n01_02" />
+    <route id="southbound" edges="n22_21 n21_20" />
+    <route id="arterial_westbound" edges="e21_11 e11_01" />
+
+    <flow id="cars-east" type="car" route="eastbound" begin="0" end="7200" vehsPerHour="360" departLane="best" departSpeed="max" />
+    <flow id="buses-east" type="bus" route="eastbound" begin="0" end="7200" vehsPerHour="28" departLane="best" departSpeed="max" />
+    <flow id="trucks-east" type="truck" route="eastbound" begin="0" end="7200" vehsPerHour="42" departLane="best" departSpeed="max" />
+    <flow id="motorcycles-east" type="motorcycle" route="eastbound" begin="0" end="7200" vehsPerHour="75" departLane="best" departSpeed="max" />
+
+    <flow id="cars-north" type="car" route="northbound" begin="0" end="7200" vehsPerHour="150" departLane="best" departSpeed="max" />
+    <flow id="buses-north" type="bus" route="northbound" begin="0" end="7200" vehsPerHour="12" departLane="best" departSpeed="max" />
+    <flow id="trucks-north" type="truck" route="northbound" begin="0" end="7200" vehsPerHour="18" departLane="best" departSpeed="max" />
+    <flow id="motorcycles-north" type="motorcycle" route="northbound" begin="0" end="7200" vehsPerHour="40" departLane="best" departSpeed="max" />
+
+    <flow id="cars-south" type="car" route="southbound" begin="0" end="7200" vehsPerHour="150" departLane="best" departSpeed="max" />
+    <flow id="buses-south" type="bus" route="southbound" begin="0" end="7200" vehsPerHour="12" departLane="best" departSpeed="max" />
+    <flow id="trucks-south" type="truck" route="southbound" begin="0" end="7200" vehsPerHour="18" departLane="best" departSpeed="max" />
+    <flow id="motorcycles-south" type="motorcycle" route="southbound" begin="0" end="7200" vehsPerHour="40" departLane="best" departSpeed="max" />
+</routes>

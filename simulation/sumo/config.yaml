@@ -1,0 +1,36 @@
+sumo:
+  binary: sumo
+  gui_binary: sumo-gui
+  configuration: demo.sumocfg
+  network: demo.net.xml
+  network_sources:
+    nodes: demo.nod.xml
+    edges: demo.edg.xml
+  step_seconds: 0.5
+  publish_every_steps: 1
+  warmup_seconds: 12
+  max_simulated_vehicles: 180
+  scenario_spawn_interval_seconds: 1.25
+  anomaly:
+    # Enable only after training the optional forest on representative simulation features.
+    isolation_forest_enabled: false
+  map_origin:
+    # Visualization anchor only. Simulated coordinates are not real traffic observations.
+    latitude: 12.9716
+    longitude: 77.5946
+  world:
+    width_m: 500
+    height_m: 500
+    roi_capacity_vehicles: 80
+    flow_line_start_normalized: [0.5, 0.18]
+    flow_line_end_normalized: [0.5, 0.82]
+  wrong_way:
+    expected_directions: [east]
+    region_polygon_normalized: [[0.03, 0.47], [0.48, 0.47], [0.48, 0.53], [0.03, 0.53]]
+    minimum_persistence_frames: 5
+  controller:
+    sudden_stop_seconds: 8
+    blockage_edge: e11_21
+    blockage_speed_mps: 0.6
+    signal_hold_seconds: 35
+    surge_vehicle_interval_seconds: 0.75

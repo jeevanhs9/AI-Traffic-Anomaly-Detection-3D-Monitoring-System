@@ -1,0 +1,30 @@
+# Python environments and generated files
+.venv/
+venv/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Local configuration and editor files
+.env
+.idea/
+.vscode/
+
+# Video, dataset, model, and inference artifacts
+data/videos/*
+!data/videos/.gitkeep
+data/datasets/*
+!data/datasets/.gitkeep
+data/models/*
+!data/models/.gitkeep
+*.pt
+*.onnx
+runs/
+data/logs/
+data/traffic-demo.sqlite3
+data/traffic-demo.sqlite3-shm
+data/traffic-demo.sqlite3-wal
+simulation/sumo/demo.net.xml

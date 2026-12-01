@@ -1,0 +1,144 @@
+detection:
+  model_path: yolo11n.pt
+  # Keep this at or below tracking.track_low_thresh so ByteTrack receives low-score matches.
+  confidence_threshold: 0.08
+  iou_threshold: 0.65
+  # Larger inference tiles retain detail for distant/small vehicles in traffic footage.
+  image_size: 960
+  max_detections: 500
+  vehicle_classes:
+    - car
+    - bus
+    - truck
+    - motorcycle
+    - bicycle
+  temporary_id_prefix: TMP
+
+tracking:
+  tracker_type: bytetrack
+  track_high_thresh: 0.25
+  track_low_thresh: 0.08
+  new_track_thresh: 0.25
+  track_buffer: 30
+  match_thresh: 0.8
+  fuse_score: true
+  max_trajectory_length: 30
+
+analytics:
+  # Used for relative-speed and flow timing only when the video has no usable FPS metadata.
+  fallback_frame_rate: 30
+  roi:
+    # Normalized image coordinates; configure a smaller polygon for a road/lane region.
+    polygon_normalized: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    capacity_vehicles: 20
+    density_thresholds:
+      medium: 0.25
+      high: 0.5
+      critical: 0.75
+  flow:
+    line_start_normalized: [0.5, 0.05]
+    line_end_normalized: [0.5, 0.95]
+    interval_seconds: 60
+    capacity_per_minute: 60
+    max_frame_gap: 5
+    line_deadband_pixels: 2
+  speed:
+    # Null means report pixel speed as "Estimated relative speed"; set only after camera calibration.
+    meters_per_pixel: null
+    history_points: 5
+    minimum_displacement_pixels: 2
+    # Same units as estimated speed: px/s without calibration, km/h with calibration.
+    stopped_speed_threshold: 4
+    minimum_stopped_duration_seconds: 1.0
+    max_stopped_observation_gap_seconds: 1.5
+    direction_deadband_pixels: 3
+    relative_reference_pixels_per_second: 100
+    calibrated_reference_kmh: 50
+  congestion:
+    active_vehicle_capacity: 30
+    weights:
+      vehicle_count: 0.2
+      density: 0.35
+      speed: 0.35
+      flow: 0.1
+    score_thresholds:
+      medium: 25
+      high: 50
+      critical: 75
+
+anomaly:
+  enabled: true
+  isolation_forest:
+    enabled: true
+    # Relative to this config file; train with ai/anomaly/train_model.py.
+    model_path: ../data/models/isolation_forest.joblib
+    contamination: 0.03
+    min_training_samples: 50
+    random_state: 42
+  history:
+    window_seconds: 60
+    minimum_baseline_samples: 10
+    event_cooldown_seconds: 5
+  sudden_stop:
+    enabled: true
+    # Speed units match analytics.speed.meters_per_pixel: px/s if null, otherwise km/h.
+    minimum_moving_speed: 25
+    stop_speed_threshold: 4
+    minimum_speed_drop_ratio: 0.7
+    lookback_seconds: 2
+  wrong_way:
+    # Enable only after expected directions are configured for a camera/lane region.
+    enabled: false
+    region_polygon_normalized: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    expected_directions: [east]
+    minimum_persistence_frames: 5
+  speed_anomaly:
+    enabled: true
+    high_speed_ratio: 2.0
+    low_speed_ratio: 0.35
+    minimum_baseline_speed: 10
+  traffic_surge:
+    enabled: true
+    vehicle_count_ratio: 1.75
+    minimum_vehicle_increase: 5
+    flow_ratio: 1.75
+    minimum_flow_increase: 5
+  sudden_congestion:
+    enabled: true
+    minimum_density: 0.7
+    minimum_active_vehicles: 8
+    maximum_average_speed: 12
+    minimum_density_increase: 0.2
+    minimum_speed_drop_ratio: 0.5
+  possible_road_incident:
+    enabled: true
+    minimum_sudden_stops: 2
+    window_seconds: 5
+    minimum_density_increase: 0.2
+
+video:
+  source: data/videos/traffic.mp4
+  display:
+    enabled: true
+    window_name: AI Traffic Monitoring - Phase 5
+    wait_ms: 1
+  annotation:
+    font_scale: 0.65
+    box_thickness: 2
+    text_thickness: 2
+    line_spacing: 28
+    panel_padding: 10
+    box_color: [40, 220, 40]
+    trail_color: [0, 200, 255]
+    text_color: [255, 255, 255]
+    panel_color: [20, 20, 20]
+    trajectory_thickness: 2
+    class_count_labels:
+      car: CARS
+      bus: BUSES
+      truck: TRUCKS
+      motorcycle: MOTORCYCLES
+      bicycle: BICYCLES
+
+logging:
+  level: INFO
