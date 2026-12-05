@@ -35,6 +35,48 @@ function runFor(engine, seconds, onStep) {
   }
 }
 
+function collectIntersectionCrossings(engine, nodeId, seconds) {
+  const crossings = []
+  const steps = Math.ceil(seconds / 0.2)
+  for (let index = 0; index < steps; index += 1) {
+    const previous = new Map(engine.vehicles.map((vehicle) => {
+      const road = vehicle.route[vehicle.routeIndex]
+      return [vehicle.id, { routeIndex: vehicle.routeIndex, toNode: road?.toNode, signalGroup: road?.signalGroup }]
+    }))
+    engine.step(0.2)
+    for (const vehicle of engine.vehicles) {
+      const before = previous.get(vehicle.id)
+      if (before && vehicle.routeIndex > before.routeIndex && before.toNode === nodeId) {
+        crossings.push({ vehicleId: vehicle.id, signalGroup: before.signalGroup, time: (index + 1) * 0.2 })
+      }
+    }
+  }
+  return crossings
+}
+
+function assertNoSameLaneBodyOverlap(engine) {
+  const vehicleLengths = { car: 4.5, suv: 4.85, bus: 12, truck: 10, motorcycle: 2.2, auto_rickshaw: 2.8, ambulance: 5.5, police: 4.5 }
+  const lanes = new Map()
+  for (const vehicle of engine.vehicles) {
+    const road = vehicle.route[vehicle.routeIndex]
+    if (!road || vehicle.state === 'ARRIVED') continue
+    const key = `${road.id}:${vehicle.lane}`
+    const queue = lanes.get(key) ?? []
+    queue.push(vehicle)
+    lanes.set(key, queue)
+  }
+  for (const vehicles of lanes.values()) {
+    vehicles.sort((left, right) => left.distance - right.distance)
+    for (let index = 1; index < vehicles.length; index += 1) {
+      const behind = vehicles[index - 1]
+      const ahead = vehicles[index]
+      const bodyClearance = ((vehicleLengths[behind.type] ?? 4.5) + (vehicleLengths[ahead.type] ?? 4.5)) / 2
+      assert.ok(ahead.distance - behind.distance >= bodyClearance - 0.2,
+        `vehicle #${behind.id} overlaps vehicle #${ahead.id} in lane ${behind.lane} on ${behind.route[behind.routeIndex]?.id}`)
+    }
+  }
+}
+
 test('builds live local traffic with usable two-lane directions', () => {
   const engine = makeEngine()
   const snapshot = engine.getSnapshot()
@@ -126,6 +168,96 @@ test('normal traffic continuously moves, cycles fixed signals, and replaces comp
   assert.ok(snapshot.waitingVehicles > 0, 'vehicles queue at active signals')
   assert.ok(snapshot.flowRatePerMinute > 0, 'road crossings feed the measured flow rate')
   assert.equal(snapshot.totalVehicles, snapshot.vehiclesSpawned - snapshot.vehiclesCompleted)
+})
+
+test('red approaches stop before the line while green cross-traffic flows, then queued vehicles release in order', () => {
+  const engine = makeEngine('MANUAL')
+  const signal = engine.getSnapshot().signals[0]
+  const nodeId = engine.network.intersections[0].id
+  const stopLineMeters = 13
+  engine.setManualSignal(signal.id, 'NS', 'RED')
+  engine.setManualSignal(signal.id, 'EW', 'GREEN')
+
+  const redPhaseCrossings = collectIntersectionCrossings(engine, nodeId, 60)
+  let visibleSignal = engine.getSnapshot().signals[0]
+  assert.equal(visibleSignal.approaches.NORTH, 'RED')
+  assert.equal(visibleSignal.approaches.SOUTH, 'RED')
+  assert.equal(visibleSignal.approaches.EAST, 'GREEN')
+  assert.equal(visibleSignal.approaches.WEST, 'GREEN')
+  assert.equal(redPhaseCrossings.filter((crossing) => crossing.signalGroup === 'NS').length, 0,
+    'no north/south vehicle may cross the red approach')
+  assert.ok(redPhaseCrossings.some((crossing) => crossing.signalGroup === 'EW'),
+    'east/west cross-traffic continues on green')
+
+  const northSouthApproach = engine.vehicles.filter((vehicle) => {
+    const road = vehicle.route[vehicle.routeIndex]
+    return road?.toNode === nodeId && road.signalGroup === 'NS'
+      && road.lengthMeters - vehicle.distance <= 80
+  })
+  assert.ok(northSouthApproach.some((vehicle) => vehicle.speed < 0.12), 'red traffic forms a stopped queue')
+  for (const vehicle of northSouthApproach) {
+    const road = vehicle.route[vehicle.routeIndex]
+    const remaining = road.lengthMeters - vehicle.distance
+    assert.ok(remaining >= stopLineMeters - 0.1, `vehicle #${vehicle.id} must stop before the stop line`)
+    if (remaining <= stopLineMeters + 0.1) assert.ok(vehicle.speed < 0.12, `vehicle #${vehicle.id} must remain stopped at red`)
+  }
+
+  const queuesByLane = new Map()
+  for (const vehicle of northSouthApproach) {
+    const road = vehicle.route[vehicle.routeIndex]
+    if (vehicle.speed >= 0.12) continue
+    const key = `${road.id}:${vehicle.lane}`
+    const queue = queuesByLane.get(key) ?? []
+    queue.push(vehicle)
+    queuesByLane.set(key, queue)
+  }
+  const laneQueue = [...queuesByLane.values()].find((queue) => queue.length >= 2)
+  assert.ok(laneQueue, 'at least one approach lane forms a multi-vehicle queue')
+  laneQueue.sort((left, right) => right.distance - left.distance)
+  const frontVehicleId = laneQueue[0].id
+  const followingVehicleId = laneQueue[1].id
+  assertNoSameLaneBodyOverlap(engine)
+
+  // Allow the opposing green traffic to clear before releasing the queued approach.
+  engine.setManualSignal(signal.id, 'NS', 'RED')
+  runFor(engine, 4)
+  engine.setManualSignal(signal.id, 'NS', 'GREEN')
+  visibleSignal = engine.getSnapshot().signals[0]
+  assert.equal(visibleSignal.approaches.NORTH, 'GREEN')
+  assert.equal(visibleSignal.approaches.SOUTH, 'GREEN')
+  assert.equal(visibleSignal.approaches.EAST, 'RED')
+  assert.equal(visibleSignal.approaches.WEST, 'RED')
+  const releaseCrossings = collectIntersectionCrossings(engine, nodeId, 50)
+  const frontRelease = releaseCrossings.find((crossing) => crossing.vehicleId === frontVehicleId)
+  const followingRelease = releaseCrossings.find((crossing) => crossing.vehicleId === followingVehicleId)
+  assert.ok(frontRelease, 'front queued vehicle enters on green')
+  assert.ok(followingRelease, 'following queued vehicle enters after the front vehicle')
+  assert.ok(frontRelease.time < followingRelease.time, 'queue releases progressively instead of all at once')
+  assertNoSameLaneBodyOverlap(engine)
+})
+
+test('normal long run never reserves an intersection behind a same-lane leader or deadlocks flow', () => {
+  const engine = makeEngine('ADAPTIVE')
+  for (let index = 0; index < 6_000; index += 1) {
+    engine.step(0.2)
+    for (const junction of engine.junctions.values()) {
+      if (junction.reservedBy === null) continue
+      const reserver = engine.vehicles.find((vehicle) => vehicle.id === junction.reservedBy)
+      if (!reserver || reserver.routeIndex !== junction.reservedRouteIndex) continue
+      const road = reserver.route[reserver.routeIndex]
+      const laneLeader = engine.vehicles.find((vehicle) => vehicle !== reserver
+        && vehicle.state !== 'ARRIVED'
+        && vehicle.lane === reserver.lane
+        && vehicle.route[vehicle.routeIndex]?.id === road?.id
+        && vehicle.distance > reserver.distance + 0.01)
+      assert.equal(laneLeader, undefined,
+        `junction ${junction.nodeId} was reserved by #${reserver.id} behind lane leader #${laneLeader?.id}`)
+    }
+  }
+  const snapshot = engine.getSnapshot()
+  assert.ok(snapshot.flowRatePerMinute > 0, 'normal traffic continues to cross intersections after a long run')
+  assert.ok(snapshot.averageSpeedKmh > 1, 'normal traffic does not settle into a gridlocked state')
+  assert.ok(snapshot.averageWaitSeconds < 120, 'queue waiting remains bounded in the normal-demand scenario')
 })
 
 test('peak, surge, and congestion produce distinct measured traffic states', () => {
@@ -265,8 +397,8 @@ test('adaptive recovery records 30/60 second queue traces across four demand cas
     if (recoveryCase.expected === 'recover') {
       assert.ok(after30.queuedVehicles < observedPeakQueue, `${recoveryCase.name}: adaptive service should discharge the measured peak by 30 seconds`)
       assert.ok(after60.queuedVehicles <= observedPeakQueue, `${recoveryCase.name}: continued arrivals may refill queues, but the 60 second queue should not exceed its measured peak`)
-      assert.ok(after60.recoveryCohortAverageSpeedKmh >= peak.recoveryCohortAverageSpeedKmh,
-        `${recoveryCase.name}: vehicles present at recovery start should improve speed without the average being diluted by new arrivals`)
+      assert.ok(after60.recoveryCohortAverageSpeedKmh >= recoveryStarted.recoveryCohortAverageSpeedKmh,
+        `${recoveryCase.name}: vehicles present at recovery start should improve speed versus their recovery-start baseline`)
       if (recoveryCase.name === 'peak traffic at multiple intersections') {
         assert.ok(after30.averageWaitSeconds < peak.averageWaitSeconds, `${recoveryCase.name}: remaining waiting time should improve during initial queue discharge`)
       }
@@ -330,14 +462,26 @@ test('vehicle controls, pause/resume, lane changes, rerouting, and metrics use s
 
 test('ambulance dispatch creates a routed vehicle and emergency corridor', () => {
   const engine = makeEngine()
+  const hospital = engine.network.hospital
+  assert.equal(hospital.name, 'City General Hospital')
+  assert.equal(hospital.department, 'Emergency Department')
+  assert.ok(engine.network.roads.some((road) => road.roadId === hospital.roadId
+    && (road.fromNode === hospital.nodeId || road.toNode === hospital.nodeId)), 'hospital entrance is connected to a road')
   engine.setScenario('AMBULANCE')
   runFor(engine, 0.2)
   const snapshot = engine.getSnapshot()
   assert.equal(snapshot.emergencyStatus, 'ACTIVE')
+  assert.equal(snapshot.hospital.nodeId, hospital.nodeId)
+  assert.equal(snapshot.ambulanceMission.status, 'EN_ROUTE')
+  assert.ok(snapshot.ambulanceMission.routeDistanceMeters > 0)
+  assert.ok(snapshot.ambulanceMission.distanceRemainingMeters > 0)
   assert.ok(snapshot.ambulanceId)
   assert.ok(snapshot.corridorIntersectionIds.length > 0)
   assert.ok(snapshot.corridorRoadIds.length > 0)
-  assert.ok(snapshot.vehicles.some((vehicle) => vehicle.id === snapshot.ambulanceId && vehicle.vehicleType === 'ambulance'))
+  const ambulance = snapshot.vehicles.find((vehicle) => vehicle.id === snapshot.ambulanceId && vehicle.vehicleType === 'ambulance')
+  assert.ok(ambulance)
+  assert.equal(ambulance.destinationNode, hospital.nodeId)
+  assert.deepEqual(ambulance.routeRoadIds, snapshot.ambulanceMission.routeRoadIds)
 })
 
 test('ambulance reaches its hospital route and clears priority back to adaptive control', () => {
@@ -357,14 +501,19 @@ test('ambulance reaches its hospital route and clears priority back to adaptive 
     snapshot = engine.getSnapshot()
   }
   assert.equal(snapshot.emergencyStatus, 'ARRIVED', 'the ambulance must reach its simulated hospital destination')
+  assert.equal(snapshot.ambulanceMission.status, 'ARRIVED')
+  assert.equal(snapshot.ambulanceMission.distanceRemainingMeters, 0)
+  assert.ok(snapshot.ambulanceMission.durationSeconds > 0)
   assert.ok(snapshot.vehicles.some((vehicle) => vehicle.id === ambulanceId && vehicle.state === 'ARRIVED'))
   assert.ok(snapshot.events.some((event) => event.message.includes('AMBULANCE ARRIVED')))
 
   runFor(engine, 10)
   snapshot = engine.getSnapshot()
   assert.equal(snapshot.emergencyStatus, 'INACTIVE', 'signal priority clears after the ambulance arrival')
+  assert.equal(snapshot.ambulanceMission.status, 'COMPLETED')
   assert.equal(snapshot.signalMode, 'ADAPTIVE', 'normal adaptive control resumes after the corridor clears')
   assert.ok(snapshot.events.some((event) => event.message.includes('Emergency corridor cleared')))
+  assert.ok(snapshot.events.some((event) => event.message.includes('EMERGENCY COMPLETE')))
 })
 
 test('adaptive control improves the five-trial matched PEAK_HOUR average without changing fixed timing', async (t) => {

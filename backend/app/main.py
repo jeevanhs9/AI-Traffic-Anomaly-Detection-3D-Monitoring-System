@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from geoalchemy2.elements import WKTElement
 
 from backend.app.database import dispose_engine, get_db, get_engine
-from backend.app.models import Anomaly, Camera, TrafficMetric, Vehicle, VehicleTrack
+from backend.app.models import Anomaly, Camera, TrafficMetric, Vehicle, VehicleTrack, VehicleViolation
 from backend.app.schemas import (
     AnomalyRead,
     AnomalyStatus,
@@ -32,6 +32,8 @@ from backend.app.schemas import (
     VehicleTrackRead,
     Severity,
     SimulationStartRequest,
+    VehicleViolationInput,
+    VehicleViolationRead,
 )
 from backend.app.simulation_manager import simulation_manager
 from simulation.sumo.scenarios import SCENARIOS
@@ -285,6 +287,38 @@ def get_vehicles(
     return list(db.scalars(statement).all())
 
 
+@app.get("/api/violations", response_model=list[VehicleViolationRead])
+def get_vehicle_violations(
+    camera_id: int | None = Query(default=None, gt=0),
+    limit: int = Query(default=500, ge=1, le=2000),
+    db: Session = Depends(get_db),
+) -> list[VehicleViolation]:
+    statement = select(VehicleViolation)
+    if camera_id is not None:
+        statement = statement.where(VehicleViolation.camera_id == camera_id)
+    statement = statement.order_by(VehicleViolation.timestamp.desc(), VehicleViolation.id.desc()).limit(limit)
+    return list(db.scalars(statement).all())
+
+
+@app.post("/api/violations", response_model=VehicleViolationRead)
+def create_vehicle_violation(
+    payload: VehicleViolationInput,
+    db: Session = Depends(get_db),
+) -> VehicleViolation:
+    record = VehicleViolation(**payload.model_dump())
+    db.add(record)
+    try:
+        db.commit()
+        db.refresh(record)
+        return record
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(select(VehicleViolation).where(VehicleViolation.event_key == payload.event_key))
+        if existing is not None:
+            return existing
+        raise HTTPException(status_code=422, detail="Violation could not be stored. Check its camera reference and fields.")
+
+
 @app.get("/api/vehicles/{vehicle_id}/tracks", response_model=list[VehicleTrackRead])
 def get_vehicle_tracks(
     vehicle_id: int,
@@ -461,6 +495,24 @@ def ingest_frame(
                     speed_unit=track.speed_unit,
                     direction=track.direction,
                     lane=track.lane,
+                    confidence=track.confidence,
+                    bbox=track.bbox,
+                    center=track.center,
+                    trajectory=track.trajectory,
+                    is_emergency=track.vehicle_type.lower() == "ambulance",
+                    road_id=track.road_id,
+                    lane_id=track.lane_id,
+                    lane_index=track.lane_index,
+                    lane_count=track.lane_count,
+                    lane_type=track.lane_type,
+                    speed_limit_kmh=track.speed_limit_kmh,
+                    expected_direction=track.expected_direction,
+                    intersection_id=track.intersection_id,
+                    allowed_vehicle_types=track.allowed_vehicle_types,
+                    active_violations=track.active_violations,
+                    violation_severity=track.violation_severity,
+                    compliance_vehicle_id=track.compliance_vehicle_id,
+                    compliance_context_status=track.compliance_context_status,
                 )
             )
 
@@ -540,6 +592,9 @@ def ingest_frame(
         "source_type": camera.source_type,
         "session_id": str(payload.session_id),
         "frame_number": payload.frame_number,
+        "frame_index": payload.frame_number,
+        "source": payload.source,
+        "video_time_seconds": payload.video_time_seconds,
         "timestamp": metrics.timestamp.isoformat(),
         "metrics": metrics.model_dump(mode="json"),
         "active_vehicles": len(payload.tracked_vehicles),
@@ -556,6 +611,20 @@ def ingest_frame(
                 "speed_unit": track.speed_unit,
                 "direction": track.direction,
                 "lane": track.lane,
+                "confidence": track.confidence,
+                "bbox": track.bbox,
+                "center": track.center,
+                "trajectory": track.trajectory,
+                "is_emergency": track.vehicle_type.lower() == "ambulance",
+                        "road_id": track.road_id, "lane_id": track.lane_id,
+                        "lane_index": track.lane_index, "lane_count": track.lane_count,
+                        "lane_type": track.lane_type, "speed_limit_kmh": track.speed_limit_kmh,
+                        "expected_direction": track.expected_direction, "intersection_id": track.intersection_id,
+                        "allowed_vehicle_types": track.allowed_vehicle_types,
+                        "active_violations": track.active_violations,
+                        "violation_severity": track.violation_severity,
+                        "compliance_vehicle_id": track.compliance_vehicle_id,
+                        "compliance_context_status": track.compliance_context_status,
             }
             for track in payload.tracked_vehicles
         ],

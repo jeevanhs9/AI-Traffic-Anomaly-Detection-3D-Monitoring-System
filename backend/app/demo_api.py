@@ -16,7 +16,7 @@ from backend.app.demo_store import demo_store
 from backend.app.schemas import (
     AnomalyRead, AnomalyStatus, CameraCreate, CameraRead, FrameIngestInput,
     FrameIngestResponse, Severity, SimulationStartRequest, TrafficMetricRead,
-    VehicleRead, VehicleTrackRead,
+    VehicleRead, VehicleTrackRead, VehicleViolationInput, VehicleViolationRead,
 )
 from backend.app.simulation_manager import simulation_manager
 from backend.app.video_stream import video_stream_hub
@@ -136,6 +136,22 @@ def vehicles(
     camera_id: int | None = Query(default=None, gt=0), limit: int = Query(default=500, ge=1, le=2000),
 ) -> list[dict]:
     return demo_store.vehicles(camera_id, limit)
+
+
+@router.get("/api/violations", response_model=list[VehicleViolationRead])
+def vehicle_violations(
+    camera_id: int | None = Query(default=None, gt=0),
+    limit: int = Query(default=500, ge=1, le=2000),
+) -> list[dict]:
+    return demo_store.violations(camera_id, limit)
+
+
+@router.post("/api/violations", response_model=VehicleViolationRead)
+def create_vehicle_violation(payload: VehicleViolationInput) -> dict:
+    try:
+        return demo_store.create_violation(payload.model_dump())
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=422, detail="Violation could not be stored against the selected camera.") from exc
 
 
 @router.get("/api/vehicles/{vehicle_id}/tracks", response_model=list[VehicleTrackRead])

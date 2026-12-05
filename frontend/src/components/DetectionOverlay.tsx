@@ -15,7 +15,7 @@ const WIDTH = 960
 const HEIGHT = 540
 
 interface DetectionOverlayProps {
-  video: HTMLVideoElement | null
+  video: HTMLVideoElement | HTMLImageElement | null
   detections: DetectedVehicle[]
   coordinateWidth?: number
   coordinateHeight?: number
@@ -47,8 +47,8 @@ export function DetectionOverlay({ video, detections, coordinateWidth, coordinat
       context.setTransform(dpr, 0, 0, dpr, 0, 0)
       context.clearRect(0, 0, bounds.width, bounds.height)
 
-      const videoWidth = video.videoWidth || WIDTH
-      const videoHeight = video.videoHeight || HEIGHT
+      const videoWidth = ('videoWidth' in video ? video.videoWidth : video.naturalWidth) || WIDTH
+      const videoHeight = ('videoHeight' in video ? video.videoHeight : video.naturalHeight) || HEIGHT
       const sourceWidth = coordinateWidth && coordinateWidth > 0 ? coordinateWidth : videoWidth
       const sourceHeight = coordinateHeight && coordinateHeight > 0 ? coordinateHeight : videoHeight
       const coordinateScaleX = videoWidth / sourceWidth
@@ -105,7 +105,8 @@ export function DetectionOverlay({ video, detections, coordinateWidth, coordinat
               y2: vehicle.bbox.y2 * coordinateScaleY,
             },
           }
-          drawBox(context, scaled, anomaly ? '#ff6475' : color || COLORS[index % COLORS.length], anomaly?.type)
+          const violationLabel = vehicle.active_violations?.join(' · ')
+          drawBox(context, scaled, anomaly || violationLabel ? '#ff6475' : color || COLORS[index % COLORS.length], anomaly?.type ?? violationLabel)
         })
       }
       context.restore()

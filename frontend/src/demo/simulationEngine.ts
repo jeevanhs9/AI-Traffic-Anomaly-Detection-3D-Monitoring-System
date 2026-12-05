@@ -1,7 +1,9 @@
 import type { GeoPoint, MapVehicle } from '../components/map/types'
-import type { ApproachSide, DemoNetwork, DemoNode, DemoRoadEdge, SignalGroup } from './demoNetwork'
+import type { ApproachSide, DemoNetwork, DemoNode, DemoRoadEdge, HospitalDestination, SignalGroup } from './demoNetwork'
 import { approachSide, demoPathPoint, groupForSide } from './demoNetwork'
 import { DEMO_LANE_WIDTH_METERS, DEMO_TICK_MS, DEMO_VEHICLE_COUNT, DEMO_VEHICLES_PER_ROAD_DENSITY, EMERGENCY_PRIORITY_LOOKAHEAD_METERS, SCENARIO_TRAFFIC, SIGNAL_TIMING } from './demoConfig'
+import { syntheticRegistrationNumber } from '../domain/vehicleCompliance'
+import { DEMO_VIOLATION_REGISTRATIONS, DEMO_VIOLATION_SCENARIO, type DemoViolationType } from './violationScenario'
 
 export type SimulationScenario = 'NORMAL' | 'UNBALANCED' | 'UNBALANCED_NS' | 'UNBALANCED_EW' | 'PEAK_HOUR' | 'TRAFFIC_SURGE' | 'CONGESTION' | 'AMBULANCE'
 export type SignalMode = 'FIXED' | 'ADAPTIVE' | 'MANUAL'
@@ -113,9 +115,11 @@ export interface SimulationSnapshot {
   decisionReason: string
   extensionSeconds: number
   events: SimulationEvent[]
+  hospital: HospitalDestination
   ambulanceId: string | null
   ambulanceDestination: GeoPoint | null
   ambulanceEtaSeconds: number | null
+  ambulanceMission: AmbulanceMissionSnapshot | null
   emergencyStatus: 'INACTIVE' | 'ACTIVE' | 'ARRIVED' | 'CLEARING'
   vehiclesSpawned: number
   vehiclesCompleted: number
@@ -127,6 +131,29 @@ export interface SimulationSnapshot {
   fixedResult: ModeResult
   adaptiveResult: ModeResult
   simulatedSeconds: number
+  demoViolationsEnabled: boolean
+  demoViolationVehicleIds: Record<DemoViolationType, number[]>
+}
+
+export interface AmbulanceMissionSnapshot {
+  status: 'EN_ROUTE' | 'ARRIVED' | 'COMPLETED'
+  vehicleId: string
+  routeRoadIds: string[]
+  routeDistanceMeters: number
+  distanceRemainingMeters: number
+  elapsedSeconds: number
+  durationSeconds: number | null
+  etaSeconds: number | null
+  currentRoadId: string | null
+  nextIntersectionId: string | null
+}
+
+interface ActiveAmbulanceMission {
+  vehicleId: number
+  startedAtSeconds: number
+  arrivedAtSeconds: number | null
+  routeDistanceMeters: number
+  routeRoadIds: string[]
 }
 
 interface DirectedRoad {
@@ -140,6 +167,8 @@ interface DirectedRoad {
   lanes: number
   approachSide: ApproachSide
   signalGroup: SignalGroup
+  /** Legal direction used to construct a temporary wrong-way demo segment. */
+  reverseOf?: DirectedRoad
 }
 
 interface SimVehicle {
@@ -165,6 +194,20 @@ interface SimVehicle {
   manuallyPaused: boolean
   speedControl: number
   isEmergency: boolean
+  demoViolation: DemoViolationAssignment | null
+}
+
+interface DemoViolationAssignment {
+  type: DemoViolationType
+  expectedLane: number | null
+  expectedDirection: string | null
+  expectedDirectionByRoadId: Record<string, string>
+  speedLimitKmh: number | null
+  targetSpeedKmh: number | null
+  originalEdge: DirectedRoad | null
+  originalDestinationNode: string
+  loopWhileEnabled: boolean
+  violationTimestamp: string | null
 }
 
 interface JunctionReservation {
@@ -319,6 +362,23 @@ function headingMeters(from: GeoPoint, to: GeoPoint): { east: number; north: num
   return { east: east / length, north: north / length }
 }
 
+function cardinalDirection(from: GeoPoint, to: GeoPoint): string {
+  const heading = headingMeters(from, to)
+  return Math.abs(heading.east) > Math.abs(heading.north)
+    ? heading.east >= 0 ? 'east' : 'west'
+    : heading.north >= 0 ? 'north' : 'south'
+}
+
+function oppositeDirection(actual: string, expected: string): boolean {
+  const vectors: Record<string, [number, number]> = {
+    north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0],
+  }
+  const actualVector = vectors[actual.toLowerCase()]
+  const expectedVector = vectors[expected.toLowerCase()]
+  return Boolean(actualVector && expectedVector
+    && actualVector[0] * expectedVector[0] + actualVector[1] * expectedVector[1] <= -0.9)
+}
+
 function cubicPoint(points: TurnCurve['points'], amount: number): GeoPoint {
   const t = Math.max(0, Math.min(1, amount))
   const inverse = 1 - t
@@ -403,6 +463,24 @@ function directedRoads(network: DemoNetwork): DirectedRoad[] {
     if (road.direction === 'two-way') add(road, road.toNode, road.fromNode, reverse(road.coordinates))
   }
   return result
+}
+
+function reversedDemoRoad(road: DirectedRoad, vehicleId: number): DirectedRoad {
+  const coordinates = [...road.coordinates].reverse()
+  const toPoint = coordinates[coordinates.length - 1]
+  const beforePoint = coordinates[Math.max(0, coordinates.length - 2)]
+  const side = approachSide(toPoint, beforePoint)
+  return {
+    ...road,
+    id: `demo-wrong-way:${road.id}:${vehicleId}`,
+    road: { ...road.road, direction: 'one-way' },
+    fromNode: road.toNode,
+    toNode: road.fromNode,
+    coordinates,
+    approachSide: side,
+    signalGroup: groupForSide(side),
+    reverseOf: road,
+  }
 }
 
 function shortestRoute(start: string, destination: string, roads: DirectedRoad[], forbiddenNodes: ReadonlySet<string> = new Set()): DirectedRoad[] | null {
@@ -517,9 +595,14 @@ export class TrafficSignalSimulationEngine {
   private ambulanceId: number | null = null
   private ambulanceDestinationNode: string | null = null
   private ambulanceArrivedAt: number | null = null
+  private ambulanceMission: ActiveAmbulanceMission | null = null
   private emergencyStatus: 'INACTIVE' | 'ACTIVE' | 'ARRIVED' | 'CLEARING' = 'INACTIVE'
   private corridorIntersectionIds: string[] = []
   private corridorRoadIds: string[] = []
+  private demoViolationsEnabled = false
+  private demoViolationVehicleIds: Record<DemoViolationType, number[]> = {
+    OVER_SPEEDING: [], WRONG_WAY: [], WRONG_LANE: [], RED_LIGHT: [],
+  }
   private paused = false
   private readonly seed: number
   private metricsAccumulator: Record<Exclude<SignalMode, 'MANUAL'>, ModeMetricAccumulator> = {
@@ -880,6 +963,245 @@ export class TrafficSignalSimulationEngine {
     }
   }
 
+  /** Enable a repeatable, simulation-only traffic violation demonstration. */
+  setDemoViolationsEnabled(enabled: boolean): void {
+    if (this.demoViolationsEnabled === enabled) return
+
+    if (!enabled) {
+      for (const vehicle of this.vehicles) {
+        const assignment = vehicle.demoViolation
+        if (!assignment) continue
+        if (assignment.type === 'WRONG_WAY' && assignment.originalEdge) {
+          const currentEdge = vehicle.route[vehicle.routeIndex]
+          if (currentEdge?.reverseOf || currentEdge?.id.startsWith('demo-wrong-way-forward:')) {
+            const originalEdge = assignment.originalEdge
+            const continuation = shortestRoute(originalEdge.toNode, assignment.originalDestinationNode, this.roads) ?? []
+            this.releaseReservationFor(vehicle)
+            vehicle.route = [originalEdge, ...continuation]
+            vehicle.routeIndex = 0
+            const restoredDistance = currentEdge.reverseOf ? originalEdge.lengthMeters - vehicle.distance : vehicle.distance
+            vehicle.distance = Math.max(0, Math.min(originalEdge.lengthMeters - 1, restoredDistance))
+            vehicle.destinationNode = assignment.originalDestinationNode
+            vehicle.turnCurve = null
+            vehicle.speed = Math.min(vehicle.speed, 3)
+          }
+        } else if (assignment.type === 'OVER_SPEEDING') {
+          const currentEdge = vehicle.route[vehicle.routeIndex]
+          if (currentEdge) {
+            const continuation = shortestRoute(currentEdge.toNode, assignment.originalDestinationNode, this.roads) ?? []
+            vehicle.route = [currentEdge, ...continuation]
+            vehicle.routeIndex = 0
+            vehicle.destinationNode = assignment.originalDestinationNode
+            vehicle.turnCurve = null
+          }
+        }
+        const road = vehicle.route[vehicle.routeIndex]
+        if (road) vehicle.lane = Math.max(0, Math.min(lanesOnRoad(road) - 1, vehicle.lane))
+        vehicle.speedControl = 1
+        vehicle.demoViolation = null
+      }
+      this.demoViolationsEnabled = false
+      this.demoViolationVehicleIds = { OVER_SPEEDING: [], WRONG_WAY: [], WRONG_LANE: [], RED_LIGHT: [] }
+      this.event('DEMO traffic violations disabled · normal vehicle rules restored', 'info')
+      return
+    }
+
+    const active = this.vehicles.filter((vehicle) => vehicle.state !== 'ARRIVED' && !vehicle.isEmergency)
+    const assigned = new Set<number>()
+    const choose = (preferredId: number): SimVehicle | null => {
+      const preferred = active.find((vehicle) => vehicle.id === preferredId && !assigned.has(vehicle.id))
+      const vehicle = preferred ?? active.find((candidate) => !assigned.has(candidate.id)) ?? null
+      if (vehicle) assigned.add(vehicle.id)
+      return vehicle
+    }
+    const signalNodeIds = new Set(this.intersections.map((signal) => signal.nodeId))
+    const roadOccupancy = new Map<string, number>()
+    for (const vehicle of active) {
+      const roadId = vehicle.route[vehicle.routeIndex]?.road.roadId
+      if (roadId) roadOccupancy.set(roadId, (roadOccupancy.get(roadId) ?? 0) + 1)
+    }
+    const speedCandidates = active.flatMap((vehicle) => {
+      const edge = vehicle.route[vehicle.routeIndex]
+      if (!edge) return []
+      const returnRoute = shortestRoute(edge.toNode, edge.fromNode, this.roads)
+      if (!returnRoute?.length) return []
+      const routeNodes = [edge.fromNode, edge.toNode, ...returnRoute.map((road) => road.toNode)]
+      const circuit = [edge, ...returnRoute]
+      const circuitRoadIds = [...new Set(circuit.map((road) => road.road.roadId))]
+      const occupancy = circuitRoadIds.reduce((sum, roadId) => sum + Math.max(0, (roadOccupancy.get(roadId) ?? 0) - 1), 0)
+      return [{ vehicle, edge, returnRoute, circuitRoadIds, occupancy, signalFree: routeNodes.every((nodeId) => !signalNodeIds.has(nodeId)) }]
+    })
+    const speedingRoads = new Set<string>()
+    const chooseSpeedingVehicle = (preferredId: number) => {
+      const candidates = speedCandidates.filter(({ vehicle, circuitRoadIds }) => !assigned.has(vehicle.id)
+        && circuitRoadIds.every((roadId) => !speedingRoads.has(roadId)))
+        .sort((left, right) => left.occupancy - right.occupancy || left.vehicle.id - right.vehicle.id)
+      const separateRoad = candidates.filter(({ edge }) => !speedingRoads.has(edge.road.roadId))
+      const selected = separateRoad.find(({ vehicle, signalFree }) => vehicle.id === preferredId && signalFree)
+        ?? separateRoad.find(({ signalFree }) => signalFree)
+        ?? candidates.find(({ vehicle, signalFree }) => vehicle.id === preferredId && signalFree)
+        ?? candidates.find(({ signalFree }) => signalFree)
+        ?? candidates.find(({ vehicle }) => vehicle.id === preferredId)
+        ?? candidates[0]
+      if (selected) {
+        assigned.add(selected.vehicle.id)
+        selected.circuitRoadIds.forEach((roadId) => speedingRoads.add(roadId))
+      }
+      return selected ?? null
+    }
+    const ids: Record<DemoViolationType, number[]> = { OVER_SPEEDING: [], WRONG_WAY: [], WRONG_LANE: [], RED_LIGHT: [] }
+
+    for (const item of DEMO_VIOLATION_SCENARIO.speeding) {
+      const selected = chooseSpeedingVehicle(item.preferredId)
+      if (!selected) continue
+      const { vehicle, edge: currentEdge, returnRoute } = selected
+      const originalDestinationNode = vehicle.destinationNode
+      const currentDistance = vehicle.distance
+      vehicle.route = [currentEdge, ...returnRoute]
+      vehicle.routeIndex = 0
+      vehicle.distance = currentDistance
+      vehicle.destinationNode = currentEdge.fromNode
+      vehicle.turnCurve = null
+      vehicle.speedControl = 1.35
+      vehicle.demoViolation = {
+        type: 'OVER_SPEEDING',
+        expectedLane: vehicle.lane,
+        expectedDirection: null,
+        expectedDirectionByRoadId: {},
+        speedLimitKmh: item.speedLimitKmh,
+        targetSpeedKmh: item.targetSpeedKmh,
+        originalEdge: null,
+        originalDestinationNode,
+        loopWhileEnabled: true,
+        violationTimestamp: null,
+      }
+      ids.OVER_SPEEDING.push(vehicle.id)
+    }
+
+    const wrongWayCandidates = active.filter((vehicle) => !assigned.has(vehicle.id)
+      && Boolean(vehicle.route[vehicle.routeIndex])
+      && !signalNodeIds.has(vehicle.route[vehicle.routeIndex].fromNode)
+      && !signalNodeIds.has(vehicle.route[vehicle.routeIndex].toNode)
+      && !speedingRoads.has(vehicle.route[vehicle.routeIndex].road.roadId))
+      .sort((left, right) => (roadOccupancy.get(left.route[left.routeIndex].road.roadId) ?? 0)
+        - (roadOccupancy.get(right.route[right.routeIndex].road.roadId) ?? 0)
+        || Number(right.speed > 0.5) - Number(left.speed > 0.5) || left.id - right.id)
+    const canStartWrongWay = (vehicle: SimVehicle): boolean => {
+      const edge = vehicle.route[vehicle.routeIndex]
+      if (!edge) return false
+      const reversed = reversedDemoRoad(edge, vehicle.id)
+      const originalRoute = vehicle.route
+      const originalRouteIndex = vehicle.routeIndex
+      const originalDistance = vehicle.distance
+      const originalLane = vehicle.lane
+      const originalCurve = vehicle.turnCurve
+      vehicle.route = [reversed]
+      vehicle.routeIndex = 0
+      vehicle.distance = Math.max(0, Math.min(reversed.lengthMeters - 1, reversed.lengthMeters - originalDistance))
+      vehicle.lane = Math.max(0, Math.min(lanesOnRoad(reversed) - 1, originalLane))
+      vehicle.turnCurve = null
+      const blocked = this.wouldOverlap(vehicle, vehicle.distance)
+      vehicle.route = originalRoute
+      vehicle.routeIndex = originalRouteIndex
+      vehicle.distance = originalDistance
+      vehicle.lane = originalLane
+      vehicle.turnCurve = originalCurve
+      return !blocked
+    }
+    // The scenario promises an actual southbound vehicle against a northbound
+    // expectation. Only reverse a northbound edge; if none is safely available,
+    // leave the role unassigned rather than mislabeling a different direction.
+    const northboundWrongWayCandidates = wrongWayCandidates.filter((vehicle) => {
+      const edge = vehicle.route[vehicle.routeIndex]
+      return edge && cardinalDirection(edge.coordinates[0], edge.coordinates[edge.coordinates.length - 1])
+        === DEMO_VIOLATION_SCENARIO.wrongWay.expectedDirection
+    })
+    const preferredWrongWay = northboundWrongWayCandidates.find((vehicle) => vehicle.id === DEMO_VIOLATION_SCENARIO.wrongWay.preferredId)
+    const wrongWayVehicle = (preferredWrongWay && canStartWrongWay(preferredWrongWay) ? preferredWrongWay : null)
+      ?? northboundWrongWayCandidates.find(canStartWrongWay)
+    if (wrongWayVehicle) {
+      assigned.add(wrongWayVehicle.id)
+      const originalEdge = wrongWayVehicle.route[wrongWayVehicle.routeIndex]
+      if (originalEdge) {
+        const originalDestinationNode = wrongWayVehicle.destinationNode
+        const reverseEdge = reversedDemoRoad(originalEdge, wrongWayVehicle.id)
+        const forwardEdge: DirectedRoad = {
+          ...originalEdge,
+          id: `demo-wrong-way-forward:${originalEdge.id}:${wrongWayVehicle.id}`,
+          road: { ...originalEdge.road, direction: 'one-way' },
+        }
+        const previousDistance = wrongWayVehicle.distance
+        this.releaseReservationFor(wrongWayVehicle)
+        wrongWayVehicle.route = [reverseEdge, forwardEdge]
+        wrongWayVehicle.routeIndex = 0
+        wrongWayVehicle.distance = Math.max(0, Math.min(reverseEdge.lengthMeters - 1, reverseEdge.lengthMeters - previousDistance))
+        wrongWayVehicle.lane = Math.max(0, Math.min(lanesOnRoad(reverseEdge) - 1, wrongWayVehicle.lane))
+        wrongWayVehicle.turnCurve = null
+        wrongWayVehicle.destinationNode = originalEdge.toNode
+        wrongWayVehicle.demoViolation = {
+          type: 'WRONG_WAY',
+          expectedLane: null,
+          expectedDirection: DEMO_VIOLATION_SCENARIO.wrongWay.expectedDirection,
+          expectedDirectionByRoadId: Object.fromEntries([reverseEdge, forwardEdge].flatMap((road) => road.reverseOf
+            ? [[road.id, cardinalDirection(road.reverseOf.coordinates[0], road.reverseOf.coordinates[road.reverseOf.coordinates.length - 1])]]
+            : [[road.id, cardinalDirection(originalEdge.coordinates[0], originalEdge.coordinates[originalEdge.coordinates.length - 1])]])),
+          speedLimitKmh: null,
+          targetSpeedKmh: null,
+          originalEdge,
+          originalDestinationNode,
+          loopWhileEnabled: true,
+          violationTimestamp: null,
+        }
+        ids.WRONG_WAY.push(wrongWayVehicle.id)
+      } else {
+        assigned.delete(wrongWayVehicle.id)
+      }
+    }
+
+    const wrongLaneCandidates = active.filter((vehicle) => !assigned.has(vehicle.id)
+      && vehicle.lane === DEMO_VIOLATION_SCENARIO.wrongLane.expectedLane
+      && Boolean(vehicle.route[vehicle.routeIndex])
+      && lanesOnRoad(vehicle.route[vehicle.routeIndex]) > DEMO_VIOLATION_SCENARIO.wrongLane.actualLane)
+    const preferredWrongLane = wrongLaneCandidates.find((vehicle) => vehicle.id === DEMO_VIOLATION_SCENARIO.wrongLane.preferredId)
+    const wrongLaneOrder = [...(preferredWrongLane ? [preferredWrongLane] : []), ...wrongLaneCandidates.filter((vehicle) => vehicle !== preferredWrongLane)]
+    wrongLaneOrder.find((vehicle) => {
+      const expectedLane = DEMO_VIOLATION_SCENARIO.wrongLane.expectedLane
+      if (!this.changeVehicleLane(vehicle.id)) return false
+      if (vehicle.lane !== DEMO_VIOLATION_SCENARIO.wrongLane.actualLane) {
+        vehicle.lane = expectedLane
+        return false
+      }
+      assigned.add(vehicle.id)
+      vehicle.demoViolation = {
+        type: 'WRONG_LANE',
+        expectedLane,
+        expectedDirection: null,
+        expectedDirectionByRoadId: {},
+        speedLimitKmh: null,
+        targetSpeedKmh: null,
+        originalEdge: null,
+        originalDestinationNode: vehicle.destinationNode,
+        loopWhileEnabled: false,
+        violationTimestamp: null,
+      }
+      ids.WRONG_LANE.push(vehicle.id)
+      return true
+    }) ?? null
+
+    // This red-light demonstration is a clearly labeled record only. It does not
+    // make a vehicle cross a red signal or override the traffic controller.
+    const redLightVehicle = choose(DEMO_VIOLATION_SCENARIO.redLight.preferredId)
+    if (redLightVehicle) ids.RED_LIGHT.push(redLightVehicle.id)
+
+    this.demoViolationVehicleIds = ids
+    this.demoViolationsEnabled = true
+    const assignedIds = Object.values(ids).flat().map((id) => `#${id}`)
+    this.event(assignedIds.length
+      ? `DEMO traffic violations enabled · assigned vehicles ${assignedIds.join(', ')}`
+      : 'DEMO traffic violations enabled · no active simulation vehicles are available',
+    assignedIds.length ? 'warning' : 'info')
+  }
+
   reset(signalMode: SignalMode = this.signalMode): void {
     this.vehicles.length = 0
     this.vehicleAdmissionTrace.length = 0
@@ -919,9 +1241,12 @@ export class TrafficSignalSimulationEngine {
     this.ambulanceId = null
     this.ambulanceDestinationNode = null
     this.ambulanceArrivedAt = null
+    this.ambulanceMission = null
     this.emergencyStatus = 'INACTIVE'
     this.corridorIntersectionIds = []
     this.corridorRoadIds = []
+    this.demoViolationsEnabled = false
+    this.demoViolationVehicleIds = { OVER_SPEEDING: [], WRONG_WAY: [], WRONG_LANE: [], RED_LIGHT: [] }
     for (const junction of this.junctions.values()) {
       junction.reservedBy = null
       junction.reservedRouteIndex = null
@@ -1084,6 +1409,7 @@ export class TrafficSignalSimulationEngine {
       manuallyPaused: false,
       speedControl: 1,
       isEmergency: type === 'ambulance',
+      demoViolation: null,
     }
     this.vehicles.push(vehicle)
     this.vehicleAdmissionTrace.push({
@@ -1573,6 +1899,22 @@ export class TrafficSignalSimulationEngine {
     }
   }
 
+  /** A downstream-blocked lane leader prevents a following vehicle entering. */
+  private hasBlockingSameLaneLeader(vehicle: SimVehicle, road: DirectedRoad): boolean {
+    const leader = this.vehicles
+      .filter((other) => other !== vehicle
+        && other.state !== 'ARRIVED'
+        && other.lane === vehicle.lane
+        && other.route[other.routeIndex]?.id === road.id
+        && other.distance > vehicle.distance + 0.01)
+      .sort((left, right) => left.distance - right.distance)[0]
+    if (!leader) return false
+    // A queued/manual hold at the front of the lane must not be bypassed by
+    // reserving the junction from behind. If the leader can merge, the normal
+    // closest-first reservation ordering serves it before this vehicle.
+    return leader.manuallyPaused || !this.canMergeOntoNextRoad(leader)
+  }
+
   private reserveApproachingVehicles(): void {
     for (const junction of this.junctions.values()) {
       if (junction.reservedBy !== null) continue
@@ -1581,6 +1923,9 @@ export class TrafficSignalSimulationEngine {
         if (!road || road.toNode !== junction.nodeId) return []
         const remaining = road.lengthMeters - vehicle.distance
         if (remaining > INTERSECTION_ENTRY_DISTANCE_METERS) return []
+        // A following vehicle must not reserve while its lane leader cannot
+        // merge into downstream space, or the leader can be trapped at red.
+        if (this.hasBlockingSameLaneLeader(vehicle, road)) return []
         if (!this.signalAllowsEntry(this.signalForNode(junction.nodeId), road, remaining)) return []
         if (!this.canMergeOntoNextRoad(vehicle)) return []
         return [{ vehicle, road, remaining }]
@@ -1708,11 +2053,20 @@ export class TrafficSignalSimulationEngine {
       const scenarioFactor = SCENARIO_TRAFFIC[this.activeScenario].speedFactor
       const weatherSpeedFactor = this.weather === 'RAIN' ? 0.68 : this.weather === 'CLOUDY' ? 0.9 : 1
       const weatherBrakingFactor = this.weather === 'RAIN' ? 0.62 : this.weather === 'CLOUDY' ? 0.86 : 1
-      const roadSpeed = Math.min(road.speedLimit, profile.maxSpeed) * scenarioFactor * weatherSpeedFactor * vehicle.speedControl
+      const demoSpeedTarget = vehicle.demoViolation?.type === 'OVER_SPEEDING'
+        ? (vehicle.demoViolation.targetSpeedKmh ?? 0) / 3.6
+        : null
+      // The two declared demo vehicles receive a real, bounded speed target;
+      // safe-distance braking and intersection handling below still apply.
+      const roadSpeed = demoSpeedTarget ?? Math.min(road.speedLimit, profile.maxSpeed) * scenarioFactor * weatherSpeedFactor * vehicle.speedControl
       const safeSpeed = Number.isFinite(stopDistance) ? Math.sqrt(Math.max(0, 2 * profile.braking * weatherBrakingFactor * stopDistance)) : roadSpeed
       const targetSpeed = Math.min(roadSpeed, safeSpeed)
       const oldSpeed = vehicle.speed
-      const acceleration = targetSpeed < oldSpeed ? profile.braking * weatherBrakingFactor : profile.acceleration
+      const acceleration = targetSpeed < oldSpeed
+        ? profile.braking * weatherBrakingFactor
+        : vehicle.demoViolation?.type === 'OVER_SPEEDING'
+          ? Math.max(profile.acceleration, 4.5)
+          : profile.acceleration
       vehicle.targetSpeed = targetSpeed
       vehicle.braking = targetSpeed < oldSpeed - 0.12
       vehicle.speed += Math.max(-acceleration * elapsed, Math.min(acceleration * elapsed, targetSpeed - vehicle.speed))
@@ -1755,6 +2109,15 @@ export class TrafficSignalSimulationEngine {
       if (vehicle.distance >= road.lengthMeters - 1) {
         const next = vehicle.route[vehicle.routeIndex + 1]
         if (!next) {
+          if (vehicle.demoViolation?.loopWhileEnabled) {
+            // The loop route returns to this exact node, so resetting its
+            // segment index does not teleport the vehicle or change its ID.
+            vehicle.routeIndex = 0
+            vehicle.distance = 0
+            vehicle.turnCurve = null
+            vehicle.waiting = 0
+            continue
+          }
           this.completeVehicle(vehicle)
           continue
         }
@@ -1792,13 +2155,28 @@ export class TrafficSignalSimulationEngine {
 
   private completeVehicle(vehicle: SimVehicle): void {
     if (vehicle.state === 'ARRIVED') return
+    const isAmbulance = vehicle.id === this.ambulanceId
+    if (isAmbulance) {
+      const finalRoad = vehicle.route[vehicle.route.length - 1]
+      const finalPosition = finalRoad
+        ? demoPathPoint(finalRoad.coordinates, finalRoad.lengthMeters)
+        : null
+      if (vehicle.destinationNode !== this.network.hospital.nodeId
+        || !finalPosition
+        || metersBetween(finalPosition, this.network.hospital.position) > 8) {
+        vehicle.state = 'EMERGENCY'
+        vehicle.speed = 0
+        vehicle.targetSpeed = 0
+        this.event('Ambulance reached the end of its route before the hospital entrance', 'warning', 'hospital-arrival-mismatch-' + vehicle.id)
+        return
+      }
+    }
     vehicle.state = 'ARRIVED'
     this.vehiclesCompleted += 1
     vehicle.speed = 0
     vehicle.targetSpeed = 0
     vehicle.braking = false
     this.releaseReservationFor(vehicle)
-    const isAmbulance = vehicle.id === this.ambulanceId
     // Keep the arrived emergency vehicle parked at its destination so the
     // rendered scene shows a stopped ambulance instead of removing it.
     if (!isAmbulance) {
@@ -1809,6 +2187,7 @@ export class TrafficSignalSimulationEngine {
       this.ambulanceId = null
       this.emergencyStatus = 'ARRIVED'
       this.ambulanceArrivedAt = this.simulatedSeconds
+      if (this.ambulanceMission?.vehicleId === vehicle.id) this.ambulanceMission.arrivedAtSeconds = this.simulatedSeconds
       this.activeScenario = 'NORMAL'
       for (const signal of this.intersections) {
         signal.prioritySide = null
@@ -1836,6 +2215,7 @@ export class TrafficSignalSimulationEngine {
         this.ambulanceArrivedAt = null
         for (const signal of this.intersections) signal.prepared = false
         this.event('Emergency corridor cleared · adaptive control resumed', 'info', 'corridor-cleared')
+        this.event('EMERGENCY COMPLETE · ' + this.network.hospital.name.toUpperCase(), 'priority', 'emergency-complete')
       }
       return
     }
@@ -1883,6 +2263,13 @@ export class TrafficSignalSimulationEngine {
     this.ambulanceId = ambulance.id
     this.ambulanceDestinationNode = routePlan.destinationNode
     this.ambulanceArrivedAt = null
+    this.ambulanceMission = {
+      vehicleId: ambulance.id,
+      startedAtSeconds: this.simulatedSeconds,
+      arrivedAtSeconds: null,
+      routeDistanceMeters: routePlan.roads.reduce((total, road) => total + road.lengthMeters, 0),
+      routeRoadIds: routePlan.roads.map((road) => road.road.roadId),
+    }
     this.emergencyStatus = 'ACTIVE'
     this.corridorRoadIds = [...new Set(routePlan.roads.map((road) => road.road.roadId))]
     this.event('AMBULANCE DETECTED · finite hospital route assigned', 'priority', `ambulance-spawned-${ambulance.id}`)
@@ -1893,7 +2280,7 @@ export class TrafficSignalSimulationEngine {
     if (signalIds.length < 3) return null
     const signalSet = new Set(signalIds)
     const terminals = [...this.network.nodes.values()]
-      .filter((node) => !signalSet.has(node.id) && node.edgeIds.length <= 2)
+      .filter((node) => node.id === this.network.hospital.nodeId && !signalSet.has(node.id) && node.edgeIds.length <= 2)
       .map((node) => node.id)
     const entriesBySignal = new Map(signalIds.map((id) => [id, this.roads.filter((road) => road.toNode === id
       && !signalSet.has(road.fromNode) && road.lengthMeters >= 60)]))
@@ -1913,14 +2300,20 @@ export class TrafficSignalSimulationEngine {
         const usedAfterB = new Set<string>([...usedAfterA, ...pathB.map((road) => road.toNode)])
         const forbiddenC = new Set([...signalIds, ...usedAfterB])
         for (const destinationNode of terminals) {
-          const pathC = shortestRoute(third, destinationNode, this.roads, forbiddenC)
-          if (!pathC?.length) continue
-          for (const entry of entriesBySignal.get(first) ?? []) {
-            const roads = [entry, ...pathA, ...pathB, ...pathC]
-            const spawn = this.findSafeSpawnPosition(entry, 'ambulance', Math.max(0, entry.lengthMeters - 55))
-            if (!spawn) continue
-            const length = roads.reduce((total, road) => total + road.lengthMeters, 0)
-            if (!best || length < best.length) best = { roads, destinationNode, spawn, length }
+          const hospitalApproaches = this.roads.filter((road) => road.toNode === destinationNode
+            && road.road.roadId === this.network.hospital.roadId)
+          for (const hospitalApproach of hospitalApproaches) {
+            if (hospitalApproach.fromNode !== third && forbiddenC.has(hospitalApproach.fromNode)) continue
+            const pathToEntrance = shortestRoute(third, hospitalApproach.fromNode, this.roads, forbiddenC)
+            if (!pathToEntrance) continue
+            const pathC = [...pathToEntrance, hospitalApproach]
+            for (const entry of entriesBySignal.get(first) ?? []) {
+              const roads = [entry, ...pathA, ...pathB, ...pathC]
+              const spawn = this.findSafeSpawnPosition(entry, 'ambulance', Math.max(0, entry.lengthMeters - 55))
+              if (!spawn) continue
+              const length = roads.reduce((total, road) => total + road.lengthMeters, 0)
+              if (!best || length < best.length) best = { roads, destinationNode, spawn, length }
+            }
           }
         }
       }
@@ -2061,6 +2454,15 @@ export class TrafficSignalSimulationEngine {
   }
 
   getSnapshot(): SimulationSnapshot {
+    const demoRegistrationByVehicleId = new Map<number, string>()
+    if (this.demoViolationsEnabled) {
+      for (const [type, ids] of Object.entries(this.demoViolationVehicleIds) as Array<[DemoViolationType, number[]]>) {
+        ids.forEach((id, index) => {
+          const registration = DEMO_VIOLATION_REGISTRATIONS[type][index]
+          if (registration) demoRegistrationByVehicleId.set(id, registration)
+        })
+      }
+    }
     const vehicles: MapVehicle[] = this.vehicles.map((vehicle) => {
       const edge = vehicle.route[vehicle.routeIndex]
       if (!edge) return null
@@ -2078,6 +2480,28 @@ export class TrafficSignalSimulationEngine {
       const dLon = (directionTarget.longitude - point.longitude) * Math.cos(point.latitude * Math.PI / 180)
       const dLat = directionTarget.latitude - point.latitude
       const direction = Math.abs(dLon) > Math.abs(dLat) ? dLon >= 0 ? 'east' : 'west' : dLat >= 0 ? 'north' : 'south'
+      const speedKmh = vehicle.speed * 3.6
+      const assignment = vehicle.demoViolation
+      const expectedDirection = assignment?.expectedDirectionByRoadId[edge.id]
+        ?? assignment?.expectedDirection
+        ?? direction
+      const activeViolation: DemoViolationType | null = assignment?.type === 'OVER_SPEEDING'
+        && assignment.speedLimitKmh !== null && speedKmh > assignment.speedLimitKmh
+        ? 'OVER_SPEEDING'
+        : assignment?.type === 'WRONG_WAY' && expectedDirection
+          && oppositeDirection(direction, expectedDirection)
+          ? 'WRONG_WAY'
+          : assignment?.type === 'WRONG_LANE' && assignment.expectedLane !== null
+            && vehicle.lane !== assignment.expectedLane
+            ? 'WRONG_LANE'
+            : null
+      if (assignment) assignment.violationTimestamp = activeViolation
+        ? assignment.violationTimestamp ?? new Date().toISOString()
+        : null
+      const speedLimitKmh = assignment?.speedLimitKmh ?? edge.speedLimit * 3.6
+      const violationSeverity: MapVehicle['violationSeverity'] = activeViolation === 'OVER_SPEEDING'
+        ? speedKmh - speedLimitKmh >= 25 ? 'CRITICAL' : speedKmh - speedLimitKmh >= 15 ? 'HIGH' : speedKmh - speedLimitKmh >= 8 ? 'MEDIUM' : 'LOW'
+        : activeViolation === 'WRONG_WAY' ? 'HIGH' : activeViolation === 'WRONG_LANE' ? 'MEDIUM' : null
       if (!vehicle.trail.length || metersBetween(vehicle.trail[vehicle.trail.length - 1], point) > 3) {
         vehicle.trail.push(point)
         if (vehicle.trail.length > MAX_TRAIL_POINTS) vehicle.trail.shift()
@@ -2087,11 +2511,18 @@ export class TrafficSignalSimulationEngine {
         cameraId: 0,
         trackId: vehicle.id,
         vehicleType: vehicle.type,
+        registrationNumber: demoRegistrationByVehicleId.get(vehicle.id) ?? syntheticRegistrationNumber(`SIM-${vehicle.id}`),
         isEmergency: vehicle.isEmergency,
         longitude: point.longitude,
         latitude: point.latitude,
         timestamp: new Date().toISOString(),
-        speed: vehicle.speed * 3.6,
+        speed: speedKmh,
+        speedLimitKmh,
+        expectedLane: assignment?.expectedLane ?? vehicle.lane,
+        expectedDirection,
+        violationType: activeViolation,
+        violationSeverity,
+        violationTimestamp: assignment?.violationTimestamp ?? null,
         speedUnit: 'simulated km/h',
         direction,
         state: vehicle.state,
@@ -2120,6 +2551,38 @@ export class TrafficSignalSimulationEngine {
     const ambulanceEtaSeconds = ambulanceRemainingMeters === null
       ? null
       : Math.ceil(ambulanceRemainingMeters / 12 + this.corridorIntersectionIds.length * 4)
+    const missionVehicle = this.ambulanceMission
+      ? this.vehicles.find((vehicle) => vehicle.id === this.ambulanceMission!.vehicleId)
+      : undefined
+    const missionRemainingMeters = missionVehicle && missionVehicle.state !== 'ARRIVED'
+      ? missionVehicle.route.slice(missionVehicle.routeIndex).reduce((total, road, index) => total
+        + road.lengthMeters - (index === 0 ? missionVehicle.distance : 0), 0)
+      : 0
+    const missionDurationSeconds = this.ambulanceMission?.arrivedAtSeconds === null || !this.ambulanceMission
+      ? null
+      : Math.max(0, this.ambulanceMission.arrivedAtSeconds - this.ambulanceMission.startedAtSeconds)
+    const ambulanceMission: AmbulanceMissionSnapshot | null = this.ambulanceMission && missionVehicle
+      ? {
+        status: this.ambulanceMission.arrivedAtSeconds === null
+          ? 'EN_ROUTE'
+          : this.emergencyStatus === 'INACTIVE' ? 'COMPLETED' : 'ARRIVED',
+        vehicleId: 'sim-' + this.ambulanceMission.vehicleId,
+        routeRoadIds: [...this.ambulanceMission.routeRoadIds],
+        routeDistanceMeters: this.ambulanceMission.routeDistanceMeters,
+        distanceRemainingMeters: missionRemainingMeters,
+        elapsedSeconds: this.ambulanceMission.arrivedAtSeconds === null
+          ? Math.max(0, this.simulatedSeconds - this.ambulanceMission.startedAtSeconds)
+          : missionDurationSeconds ?? 0,
+        durationSeconds: missionDurationSeconds,
+        etaSeconds: missionVehicle.state === 'ARRIVED'
+          ? 0
+          : Math.ceil(missionRemainingMeters / 12 + this.corridorIntersectionIds.length * 4),
+        currentRoadId: missionVehicle.state === 'ARRIVED'
+          ? this.network.hospital.roadId
+          : missionVehicle.route[missionVehicle.routeIndex]?.road.roadId ?? null,
+        nextIntersectionId: this.corridorIntersectionIds[0] ?? null,
+      }
+      : null
     const activeVehicles = this.vehicles.filter((vehicle) => vehicle.state !== 'ARRIVED')
     const waitingVehicles = activeVehicles.filter((vehicle) => vehicle.state === 'QUEUED' || vehicle.state === 'STOPPED').length
     const queuedVehicles = this.intersectionQueueCount()
@@ -2232,11 +2695,13 @@ export class TrafficSignalSimulationEngine {
       decisionReason: this.decisionReason,
       extensionSeconds: this.extensionSeconds,
       events: [...this.events],
+      hospital: this.network.hospital,
       ambulanceId: this.ambulanceId ? `sim-${this.ambulanceId}` : null,
       ambulanceDestination: this.ambulanceDestinationNode
         ? this.network.nodes.get(this.ambulanceDestinationNode)?.point ?? null
         : null,
       ambulanceEtaSeconds,
+      ambulanceMission,
       emergencyStatus: this.emergencyStatus,
       vehiclesSpawned: this.vehiclesSpawned,
       vehiclesCompleted: this.vehiclesCompleted,
@@ -2245,6 +2710,13 @@ export class TrafficSignalSimulationEngine {
       fixedResult: this.resultCache.FIXED,
       adaptiveResult: this.resultCache.ADAPTIVE,
       simulatedSeconds: this.simulatedSeconds,
+      demoViolationsEnabled: this.demoViolationsEnabled,
+      demoViolationVehicleIds: {
+        OVER_SPEEDING: [...this.demoViolationVehicleIds.OVER_SPEEDING],
+        WRONG_WAY: [...this.demoViolationVehicleIds.WRONG_WAY],
+        WRONG_LANE: [...this.demoViolationVehicleIds.WRONG_LANE],
+        RED_LIGHT: [...this.demoViolationVehicleIds.RED_LIGHT],
+      },
     }
   }
 

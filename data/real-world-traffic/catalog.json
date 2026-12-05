@@ -1,0 +1,59 @@
+{
+  "dataset": "UHD database focus on smart cities and smart transport",
+  "dataset_creator": "Lukas Sevcik, University of Zilina",
+  "source_url": "https://doi.org/10.5281/zenodo.10663664",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "attribution": "Lukas Sevcik, UHD database focus on smart cities and smart transport, University of Zilina, 2024, https://doi.org/10.5281/zenodo.10663664, licensed under CC BY 4.0.",
+  "videos": [
+    {
+      "id": "uhd-roundabout-static",
+      "title": "Traffic roundabout — static camera",
+      "path": "videos/Sc10_Traffic_roundabout_static_camera.mp4",
+      "creator": "Lukas Sevcik",
+      "source_url": "https://doi.org/10.5281/zenodo.10663664",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "Lukas Sevcik, UHD database focus on smart cities and smart transport, University of Zilina, 2024, https://doi.org/10.5281/zenodo.10663664, licensed under CC BY 4.0.",
+      "camera_view": "static elevated roundabout view",
+      "content_note": "Real-world traffic footage. Local download is required; no model results are included in the source video."
+    },
+    {
+      "id": "uhd-road-traffic",
+      "title": "Road traffic",
+      "path": "videos/Sc4_Road_traffic.mp4",
+      "creator": "Lukas Sevcik",
+      "source_url": "https://doi.org/10.5281/zenodo.10663664",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "Lukas Sevcik, UHD database focus on smart cities and smart transport, University of Zilina, 2024, https://doi.org/10.5281/zenodo.10663664, licensed under CC BY 4.0.",
+      "camera_view": "road traffic camera view",
+      "content_note": "Real-world traffic footage. Local download is required; no model results are included in the source video."
+    },
+    {
+      "id": "uhd-dynamic-road-traffic",
+      "title": "Dynamic road traffic",
+      "path": "videos/Sc1_Dynamic_road_traffic.mp4",
+      "creator": "Lukas Sevcik",
+      "source_url": "https://doi.org/10.5281/zenodo.10663664",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "Lukas Sevcik, UHD database focus on smart cities and smart transport, University of Zilina, 2024, https://doi.org/10.5281/zenodo.10663664, licensed under CC BY 4.0.",
+      "camera_view": "dynamic road traffic camera view",
+      "content_note": "Real-world traffic footage. Local download is required; no model results are included in the source video."
+    },
+    {
+      "id": "commons-night-bridge",
+      "title": "Traffic on bridge at night (25 FPS test copy)",
+      "path": "videos/Traffic_on_bridge_at_night_25fps.mp4",
+      "creator": "Editor (YouTube channel)",
+      "source_url": "https://commons.wikimedia.org/wiki/File:Traffic_on_bridge_at_night.webm",
+      "original_source_url": "https://www.youtube.com/watch?v=sSfgai4YLIs",
+      "license": "CC BY 3.0 Unported",
+      "license_url": "https://creativecommons.org/licenses/by/3.0/",
+      "attribution": "Editor, Traffic on bridge at night (2011), https://www.youtube.com/user/Editor, via Wikimedia Commons (https://commons.wikimedia.org/wiki/File:Traffic_on_bridge_at_night.webm), licensed under CC BY 3.0.",
+      "camera_view": "nighttime roadway view on the Golden Gate Bridge",
+      "content_note": "Genuine nighttime traffic footage. The listed H.264 MP4 is a 25 FPS test copy sampled from the original 1920×1080 Wikimedia Commons WebM (about 41 seconds) because the source container reports an unusual 1,000 FPS rate. Source footage includes traffic-light trails; per-vehicle detection quality must be interpreted in that visual context. The original WebM is retained locally."
+    }
+  ]
+}

@@ -44,7 +44,7 @@ export function CameraMonitor() {
   }
 
   return <PageContainer eyebrow="Traffic operations" title="Live Traffic Monitor" description="Upload traffic footage, start the browser webcam, or view a backend stream to detect, track and analyze vehicles."
-    actions={<><Badge tone={backendConnected ? 'good' : 'warn'}>{backendConnected ? 'AI detection backend online' : 'AI detection backend offline'}</Badge><Link to="/map" className={buttonClass}>Open 3D map <ArrowRight size={12} /></Link></>}>
+    actions={<><Badge tone={backendConnected ? 'good' : 'warn'}>{backendConnected ? 'Backend API online · AI checked on start' : 'Backend API offline'}</Badge><Link to="/map" className={buttonClass}>Open 3D map <ArrowRight size={12} /></Link></>}>
     {sourceMode === 'SIMULATION' && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300/20 bg-amber-300/[0.07] px-3 py-2 text-[9px] text-amber-100"><span className="flex items-center gap-2"><WifiOff size={13} />SIMULATION DATA · The local engine has no camera video stream. Live annotations are available from the LIVE VIDEO source.</span><button className={buttonClass} onClick={() => setSourceMode('LIVE_VIDEO')}>Switch to Live Video</button></div>}
     {sourceMode === 'LIVE_VIDEO' && <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-app-line bg-app-panel p-4">
       <div><p className="text-[10px] font-semibold text-app-text">Camera source</p><p className="mt-1 text-[9px] text-app-muted">The selected source is shared across all views.</p></div>

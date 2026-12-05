@@ -274,34 +274,37 @@ function addSkyline(group: THREE.Group, roads: LocalPoint[][], dark: boolean): n
   }
   const centerX = (minX + maxX) / 2
   const centerZ = (minZ + maxZ) / 2
-  const radiusX = (maxX - minX) / 2 + 220
-  const radiusZ = (maxZ - minZ) / 2 + 220
+  const radiusX = (maxX - minX) / 2 + 300
+  const radiusZ = (maxZ - minZ) / 2 + 300
   const towers = Array.from({ length: 36 }, (_, index) => {
     const angle = (index / 36) * Math.PI * 2
     const seed = hash(`skyline:${index}`)
-    const radiusShift = 10 + seed % 115
+    const radiusShift = 40 + seed % 150
     return {
       x: centerX + Math.cos(angle) * (radiusX + radiusShift),
       z: centerZ + Math.sin(angle) * (radiusZ + radiusShift),
-      width: 18 + seed % 22,
-      depth: 17 + ((seed >>> 4) % 20),
-      height: 48 + ((seed >>> 8) % 105),
+      width: 14 + seed % 15,
+      depth: 13 + ((seed >>> 4) % 15),
+      height: 36 + ((seed >>> 8) % 76),
       yaw: angle * 0.35,
       shade: seed % 4,
     }
   })
+  const skylineTones = dark
+    ? [0x253238, 0x28363b, 0x222f35, 0x2b383c]
+    : [0xb5c1bd, 0xbac5c1, 0xafbbb7, 0xc0cac6]
   addInstances(
     group,
     'urban-distant-skyline',
     new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ color: dark ? 0x314148 : 0x9caaa8, roughness: 0.94, metalness: 0.02 }),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.02 }),
     towers,
     (object, tower) => {
       object.position.set(tower.x, tower.height / 2, tower.z)
       object.rotation.y = tower.yaw
       object.scale.set(tower.width, tower.height, tower.depth)
     },
-    (tower) => new THREE.Color([0x506166, 0x59696b, 0x485c62, 0x64706e][tower.shade]),
+    (tower) => new THREE.Color(skylineTones[tower.shade]),
   )
   return towers.length
 }
@@ -394,11 +397,12 @@ export function createUrbanEnvironment(network: DemoNetwork, project: LocalRoadP
   const windows: Array<{ x: number; y: number; z: number; yaw: number; shade: number }> = []
   for (const building of buildings) {
     const floors = Math.min(12, Math.max(2, Math.floor(building.height / 4.2)))
-    const columns = Math.max(2, Math.min(5, Math.floor(building.depth / 4)))
+    const depthColumns = Math.max(2, Math.min(5, Math.floor(building.depth / 4)))
+    const widthColumns = Math.max(2, Math.min(5, Math.floor(building.width / 4)))
     for (const side of [-1, 1]) for (let floor = 0; floor < floors; floor += 1) {
-      for (let column = 0; column < columns; column += 1) {
+      for (let column = 0; column < depthColumns; column += 1) {
         if (windows.length >= MAX_WINDOWS) break
-        const localZ = -building.depth / 2 + (column + 0.5) * building.depth / columns
+        const localZ = -building.depth / 2 + (column + 0.5) * building.depth / depthColumns
         const localX = side * (building.width / 2 + 0.06)
         const point = buildingPoint(building, localX, 3.0 + floor * 4.1, localZ)
         const instanceSeed = hash(`${building.seed}:window:${side}:${floor}:${column}`)
@@ -407,6 +411,20 @@ export function createUrbanEnvironment(network: DemoNetwork, project: LocalRoadP
           y: point.y,
           z: point.z,
           yaw: building.yaw,
+          shade: instanceSeed % 5,
+        })
+      }
+      for (let column = 0; column < widthColumns; column += 1) {
+        if (windows.length >= MAX_WINDOWS) break
+        const localX = -building.width / 2 + (column + 0.5) * building.width / widthColumns
+        const localZ = side * (building.depth / 2 + 0.06)
+        const point = buildingPoint(building, localX, 3.0 + floor * 4.1, localZ)
+        const instanceSeed = hash(`${building.seed}:end-window:${side}:${floor}:${column}`)
+        windows.push({
+          x: point.x,
+          y: point.y,
+          z: point.z,
+          yaw: building.yaw + Math.PI / 2,
           shade: instanceSeed % 5,
         })
       }

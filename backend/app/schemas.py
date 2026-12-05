@@ -14,6 +14,10 @@ Severity = Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
 CameraStatus = Literal["ACTIVE", "INACTIVE", "OFFLINE"]
 CameraSourceType = Literal["LIVE_VIDEO", "SIMULATION"]
 AnomalyStatus = Literal["NEW", "ACKNOWLEDGED", "RESOLVED"]
+VehicleViolationType = Literal["OVER_SPEEDING", "WRONG_WAY", "WRONG_LANE", "RED_LIGHT"]
+ViolationSeverity = Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+ViolationSource = Literal["LIVE_VIDEO", "SIMULATION"]
+DetectionSource = Literal["uploaded_video", "webcam", "live_camera", "real_world_video_test"]
 
 
 class CameraCreate(BaseModel):
@@ -88,6 +92,24 @@ class VehicleTrackRead(BaseModel):
     speed_unit: str
     direction: str | None
     lane: str | None
+    confidence: float | None
+    bbox: dict[str, int] | None
+    center: dict[str, int] | None
+    trajectory: list[dict] | None
+    is_emergency: bool
+    road_id: str | None = None
+    lane_id: str | None = None
+    lane_index: int | None = None
+    lane_count: int | None = None
+    lane_type: str | None = None
+    speed_limit_kmh: float | None = None
+    expected_direction: str | None = None
+    intersection_id: str | None = None
+    allowed_vehicle_types: list[str] = Field(default_factory=list)
+    active_violations: list[VehicleViolationType] = Field(default_factory=list)
+    violation_severity: ViolationSeverity | None = None
+    compliance_vehicle_id: str | None = None
+    compliance_context_status: Literal["configured", "outside_configured_lanes", "not_configured"] = "not_configured"
 
 
 class TrafficMetricRead(BaseModel):
@@ -145,6 +167,23 @@ class TrackedVehicleInput(BaseModel):
     speed_unit: str = Field(default="unknown", max_length=24)
     direction: str | None = Field(default=None, max_length=16)
     lane: str | None = Field(default=None, max_length=64)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    bbox: dict[str, int] | None = None
+    center: dict[str, int] | None = None
+    trajectory: list[dict] | None = None
+    road_id: str | None = Field(default=None, max_length=120)
+    lane_id: str | None = Field(default=None, max_length=64)
+    lane_index: int | None = Field(default=None, ge=0)
+    lane_count: int | None = Field(default=None, ge=1)
+    lane_type: str | None = Field(default=None, max_length=48)
+    speed_limit_kmh: float | None = Field(default=None, ge=0)
+    expected_direction: str | None = Field(default=None, max_length=16)
+    intersection_id: str | None = Field(default=None, max_length=120)
+    allowed_vehicle_types: list[str] = Field(default_factory=list)
+    active_violations: list[VehicleViolationType] = Field(default_factory=list)
+    violation_severity: ViolationSeverity | None = None
+    compliance_vehicle_id: str | None = Field(default=None, max_length=120)
+    compliance_context_status: Literal["configured", "outside_configured_lanes", "not_configured"] = "not_configured"
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
 
@@ -181,6 +220,8 @@ class FrameIngestInput(BaseModel):
     camera_id: int = Field(gt=0)
     session_id: UUID
     frame_number: int = Field(ge=1)
+    source: DetectionSource = "live_camera"
+    video_time_seconds: float | None = Field(default=None, ge=0)
     metrics: TrafficMetricInput
     tracked_vehicles: list[TrackedVehicleInput] = Field(default_factory=list)
     anomalies: list[AnomalyInput] = Field(default_factory=list)
@@ -198,3 +239,51 @@ class FrameIngestResponse(BaseModel):
     duplicate: bool = False
     metric_id: int | None = None
     anomaly_ids: list[int] = Field(default_factory=list)
+
+
+class VehicleViolationInput(BaseModel):
+    event_key: str = Field(min_length=1, max_length=255)
+    vehicle_id: str = Field(min_length=1, max_length=100, description="Existing internal track identity; never replaced by the demo plate.")
+    registration_number: str = Field(min_length=1, max_length=40)
+    vehicle_type: str = Field(min_length=1, max_length=32)
+    violation_type: VehicleViolationType
+    speed: float | None = Field(default=None, ge=0)
+    speed_limit: float | None = Field(default=None, ge=0)
+    lane: str | None = Field(default=None, max_length=64)
+    expected_lane: str | None = Field(default=None, max_length=64)
+    direction: str | None = Field(default=None, max_length=24)
+    expected_direction: str | None = Field(default=None, max_length=24)
+    camera_id: int | None = Field(default=None, gt=0)
+    location: str | None = Field(default=None, max_length=300)
+    intersection: str | None = Field(default=None, max_length=120)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    timestamp: AwareDatetime
+    severity: ViolationSeverity
+    evidence_reference: str | None = Field(default=None, max_length=500)
+    challan_status: Literal["DEMO ONLY"] = "DEMO ONLY"
+    source_mode: ViolationSource
+
+    @field_validator("registration_number")
+    @classmethod
+    def require_known_registration_namespace(cls, value: str) -> str:
+        value = value.strip()
+        return value
+
+    @model_validator(mode="after")
+    def require_source_appropriate_registration(self) -> "VehicleViolationInput":
+        if self.source_mode == "SIMULATION" and not self.registration_number.startswith("DEMO-KA "):
+            raise ValueError("Simulation registration_number must use the DEMO-KA synthetic namespace.")
+        if self.source_mode == "LIVE_VIDEO" and self.registration_number != "NOT READ":
+            raise ValueError("Live video registration_number must be NOT READ unless plate recognition is implemented.")
+        return self
+
+    @model_validator(mode="after")
+    def require_coordinate_pair(self) -> "VehicleViolationInput":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be provided together.")
+        return self
+
+
+class VehicleViolationRead(VehicleViolationInput):
+    id: int

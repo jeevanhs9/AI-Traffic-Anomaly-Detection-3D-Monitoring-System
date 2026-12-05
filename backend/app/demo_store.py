@@ -89,7 +89,25 @@ class DemoStore:
                         speed REAL,
                         speed_unit TEXT NOT NULL,
                         direction TEXT,
-                        lane TEXT
+                        lane TEXT,
+                        confidence REAL,
+                        bbox TEXT,
+                        center TEXT,
+                        trajectory TEXT,
+                        is_emergency INTEGER NOT NULL DEFAULT 0,
+                        road_id TEXT,
+                        lane_id TEXT,
+                        lane_index INTEGER,
+                        lane_count INTEGER,
+                        lane_type TEXT,
+                        speed_limit_kmh REAL,
+                        expected_direction TEXT,
+                        intersection_id TEXT,
+                        allowed_vehicle_types TEXT NOT NULL DEFAULT '[]',
+                        active_violations TEXT NOT NULL DEFAULT '[]',
+                        violation_severity TEXT,
+                        compliance_vehicle_id TEXT,
+                        compliance_context_status TEXT NOT NULL DEFAULT 'not_configured'
                     );
                     CREATE TABLE IF NOT EXISTS traffic_metrics (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,12 +141,74 @@ class DemoStore:
                         status TEXT NOT NULL,
                         source_event_key TEXT NOT NULL UNIQUE
                     );
+                    CREATE TABLE IF NOT EXISTS vehicle_violations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_key TEXT NOT NULL UNIQUE,
+                        vehicle_id TEXT NOT NULL,
+                        registration_number TEXT NOT NULL,
+                        vehicle_type TEXT NOT NULL,
+                        violation_type TEXT NOT NULL CHECK(violation_type IN ('OVER_SPEEDING', 'WRONG_WAY', 'WRONG_LANE', 'RED_LIGHT')),
+                        speed REAL CHECK(speed IS NULL OR speed >= 0),
+                        speed_limit REAL CHECK(speed_limit IS NULL OR speed_limit >= 0),
+                        lane TEXT,
+                        expected_lane TEXT,
+                        direction TEXT,
+                        expected_direction TEXT,
+                        camera_id INTEGER REFERENCES cameras(id) ON DELETE SET NULL,
+                        location TEXT,
+                        intersection TEXT,
+                        latitude REAL,
+                        longitude REAL,
+                        timestamp TEXT NOT NULL,
+                        severity TEXT NOT NULL CHECK(severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+                        evidence_reference TEXT,
+                        challan_status TEXT NOT NULL DEFAULT 'DEMO ONLY' CHECK(challan_status = 'DEMO ONLY'),
+                        source_mode TEXT NOT NULL CHECK(source_mode IN ('LIVE_VIDEO', 'SIMULATION')),
+                        CHECK((latitude IS NULL AND longitude IS NULL) OR (latitude IS NOT NULL AND longitude IS NOT NULL))
+                    );
                     CREATE INDEX IF NOT EXISTS ix_demo_metrics_camera_time ON traffic_metrics(camera_id, timestamp);
                     CREATE INDEX IF NOT EXISTS ix_demo_vehicles_camera_seen ON vehicles(camera_id, last_seen);
                     CREATE INDEX IF NOT EXISTS ix_demo_tracks_vehicle_time ON vehicle_tracks(vehicle_id, timestamp);
                     CREATE INDEX IF NOT EXISTS ix_demo_anomalies_camera_time ON anomalies(camera_id, detected_at);
                     CREATE INDEX IF NOT EXISTS ix_demo_anomalies_severity ON anomalies(severity, status);
+                    CREATE INDEX IF NOT EXISTS ix_demo_violations_vehicle_time ON vehicle_violations(vehicle_id, timestamp);
+                    CREATE INDEX IF NOT EXISTS ix_demo_violations_camera_time ON vehicle_violations(camera_id, timestamp);
+                    CREATE INDEX IF NOT EXISTS ix_demo_violations_type_time ON vehicle_violations(violation_type, timestamp);
                     """
+                )
+                violation_columns = {row[1] for row in connection.execute("PRAGMA table_info(vehicle_violations)")}
+                if "expected_lane" not in violation_columns:
+                    connection.execute("ALTER TABLE vehicle_violations ADD COLUMN expected_lane TEXT")
+                if "expected_direction" not in violation_columns:
+                    connection.execute("ALTER TABLE vehicle_violations ADD COLUMN expected_direction TEXT")
+                if "intersection" not in violation_columns:
+                    connection.execute("ALTER TABLE vehicle_violations ADD COLUMN intersection TEXT")
+                track_columns = {row[1] for row in connection.execute("PRAGMA table_info(vehicle_tracks)")}
+                for column, declaration in (
+                    ("confidence", "REAL"),
+                    ("bbox", "TEXT"),
+                    ("center", "TEXT"),
+                    ("trajectory", "TEXT"),
+                    ("is_emergency", "INTEGER NOT NULL DEFAULT 0"),
+                    ("road_id", "TEXT"),
+                    ("lane_id", "TEXT"),
+                    ("lane_index", "INTEGER"),
+                    ("lane_count", "INTEGER"),
+                    ("lane_type", "TEXT"),
+                    ("speed_limit_kmh", "REAL"),
+                    ("expected_direction", "TEXT"),
+                    ("intersection_id", "TEXT"),
+                    ("allowed_vehicle_types", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("active_violations", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("violation_severity", "TEXT"),
+                    ("compliance_vehicle_id", "TEXT"),
+                    ("compliance_context_status", "TEXT NOT NULL DEFAULT 'not_configured'"),
+                ):
+                    if column not in track_columns:
+                        connection.execute(f"ALTER TABLE vehicle_tracks ADD COLUMN {column} {declaration}")
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_demo_violations_intersection_time "
+                    "ON vehicle_violations(intersection, timestamp)"
                 )
                 count = connection.execute("SELECT count(*) FROM cameras").fetchone()[0]
                 if count == 0:
@@ -216,7 +296,14 @@ class DemoStore:
         sql += " ORDER BY timestamp DESC, id DESC LIMIT ?"
         args.append(limit)
         with self._connection() as db:
-            return [dict(row) for row in reversed(list(db.execute(sql, args)))]
+            results = []
+            for row in reversed(list(db.execute(sql, args))):
+                item = dict(row)
+                for column in ("bbox", "center", "trajectory", "allowed_vehicle_types", "active_violations"):
+                    item[column] = json.loads(item[column]) if item.get(column) else None
+                item["is_emergency"] = bool(item.get("is_emergency", False))
+                results.append(item)
+            return results
 
     def current_metrics(self) -> list[dict]:
         with self._connection() as db:
@@ -270,6 +357,35 @@ class DemoStore:
             row = db.execute("SELECT * FROM anomalies WHERE id = ?", (anomaly_id,)).fetchone()
             return self._anomaly(row) if row else None
 
+    def violations(self, camera_id: int | None, limit: int) -> list[dict]:
+        sql = "SELECT * FROM vehicle_violations"
+        args: list[object] = []
+        if camera_id is not None:
+            sql += " WHERE camera_id = ?"
+            args.append(camera_id)
+        sql += " ORDER BY timestamp DESC, id DESC LIMIT ?"
+        args.append(limit)
+        with self._connection() as db:
+            return [dict(row) for row in db.execute(sql, args)]
+
+    def create_violation(self, values: dict) -> dict:
+        with self._connection() as db:
+            db.execute(
+                "INSERT INTO vehicle_violations(event_key, vehicle_id, registration_number, vehicle_type, violation_type, "
+                "speed, speed_limit, lane, expected_lane, direction, expected_direction, camera_id, location, intersection, latitude, longitude, timestamp, severity, "
+                "evidence_reference, challan_status, source_mode) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(event_key) DO NOTHING",
+                (values["event_key"], values["vehicle_id"], values["registration_number"], values["vehicle_type"],
+                 values["violation_type"], values["speed"], values["speed_limit"], values["lane"], values["expected_lane"], values["direction"], values["expected_direction"],
+                 values["camera_id"], values["location"], values["intersection"], values["latitude"], values["longitude"],
+                 values["timestamp"].isoformat(), values["severity"], values["evidence_reference"],
+                 values["challan_status"], values["source_mode"]),
+            )
+            row = db.execute("SELECT * FROM vehicle_violations WHERE event_key = ?", (values["event_key"],)).fetchone()
+            assert row is not None
+            return dict(row)
+
     def ingest(self, payload: FrameIngestInput) -> tuple[dict, list[dict]]:
         camera_id = payload.camera_id
         session_id = str(payload.session_id)
@@ -308,9 +424,17 @@ class DemoStore:
                 ).fetchone()["id"]
                 vehicle_ids[track.track_id] = vehicle_id
                 db.execute(
-                    "INSERT INTO vehicle_tracks(vehicle_id, timestamp, latitude, longitude, speed, speed_unit, direction, lane) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO vehicle_tracks(vehicle_id, timestamp, latitude, longitude, speed, speed_unit, direction, lane, confidence, bbox, center, trajectory, is_emergency, road_id, lane_id, lane_index, lane_count, lane_type, speed_limit_kmh, expected_direction, intersection_id, allowed_vehicle_types, active_violations, violation_severity, compliance_vehicle_id, compliance_context_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (vehicle_id, track_time, track.latitude, track.longitude, track.speed,
-                     track.speed_unit, track.direction, track.lane),
+                     track.speed_unit, track.direction, track.lane, track.confidence,
+                     json.dumps(track.bbox) if track.bbox else None,
+                     json.dumps(track.center) if track.center else None,
+                     json.dumps(track.trajectory) if track.trajectory else None,
+                     int(track.vehicle_type.lower() == "ambulance"), track.road_id, track.lane_id,
+                     track.lane_index, track.lane_count, track.lane_type, track.speed_limit_kmh,
+                     track.expected_direction, track.intersection_id,
+                     json.dumps(track.allowed_vehicle_types), json.dumps(track.active_violations),
+                     track.violation_severity, track.compliance_vehicle_id, track.compliance_context_status),
                 )
 
             anomaly_ids: list[int] = []
@@ -352,7 +476,9 @@ class DemoStore:
 
             traffic_message = {
                 "event": "TRAFFIC_UPDATE", "camera_id": camera_id, "source_type": "LIVE_VIDEO",
-                "session_id": session_id, "frame_number": payload.frame_number, "timestamp": timestamp,
+                "session_id": session_id, "frame_number": payload.frame_number,
+                "frame_index": payload.frame_number, "source": payload.source,
+                "video_time_seconds": payload.video_time_seconds, "timestamp": timestamp,
                 "metrics": metrics.model_dump(mode="json"),
                 "active_vehicles": len(payload.tracked_vehicles),
                 "tracked_vehicles": [
@@ -363,6 +489,18 @@ class DemoStore:
                         "timestamp": (track.timestamp or metrics.timestamp).isoformat(),
                         "speed": track.speed, "speed_unit": track.speed_unit,
                         "direction": track.direction, "lane": track.lane,
+                        "confidence": track.confidence, "bbox": track.bbox,
+                        "center": track.center, "trajectory": track.trajectory,
+                        "is_emergency": track.vehicle_type.lower() == "ambulance",
+                        "road_id": track.road_id, "lane_id": track.lane_id,
+                        "lane_index": track.lane_index, "lane_count": track.lane_count,
+                        "lane_type": track.lane_type, "speed_limit_kmh": track.speed_limit_kmh,
+                        "expected_direction": track.expected_direction, "intersection_id": track.intersection_id,
+                        "allowed_vehicle_types": track.allowed_vehicle_types,
+                        "active_violations": track.active_violations,
+                        "violation_severity": track.violation_severity,
+                        "compliance_vehicle_id": track.compliance_vehicle_id,
+                        "compliance_context_status": track.compliance_context_status,
                     }
                     for track in payload.tracked_vehicles
                 ],

@@ -15,6 +15,7 @@ export function Signals() {
   const navigate = useNavigate()
   const snapshot = simulation.snapshot
   const liveMetric = data.currentMetric
+  const liveAmbulances = data.trackedVehicles.filter((vehicle) => vehicle.is_emergency === true)
   const metric = sourceMode === 'SIMULATION' ? null : liveMetric
   const history = sourceMode === 'SIMULATION' ? simulation.history : data.history
   const sourceLabel = sourceMode === 'SIMULATION' ? 'SIMULATION DATA' : backendConnected ? 'LIVE DATA' : 'BACKEND OFFLINE'
@@ -60,6 +61,9 @@ export function Signals() {
       <HistoryChart history={history} />
     </> : <>
       {metric && <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><MetricTile label="Vehicle count" value={metric.vehicle_count} unit="current frame" icon={RadioTower} /><MetricTile label="Average speed" value={metric.average_speed?.toFixed(1) ?? '—'} unit={metric.speed_unit === 'px/s' ? 'relative px/s' : metric.speed_unit} icon={Gauge} tone="text-sky-300" /><MetricTile label="Traffic density" value={`${(metric.density * 100).toFixed(0)}%`} unit={metric.congestion_level} icon={Waves} tone="text-violet-300" /><MetricTile label="Stopped vehicles" value={metric.stopped_vehicle_count ?? '—'} unit="backend reported" icon={Activity} tone="text-amber-200" /></section>}
+      <Panel title="Emergency vehicle observations" subtitle="Only active ambulance-class tracks from YOLO + ByteTrack are shown here.">
+        {liveAmbulances.length ? <div className="space-y-3 p-4">{liveAmbulances.map((vehicle) => <article key={vehicle.track_id} className="rounded-lg border border-rose-300/25 bg-rose-300/[0.06] p-3"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold text-app-text">AMBULANCE #{vehicle.track_id} · {(vehicle.confidence === null || vehicle.confidence === undefined ? 'confidence unavailable' : `${(vehicle.confidence * 100).toFixed(1)}% confidence`)}</p><Badge tone="critical">DETECTED</Badge></div><p className="mt-2 text-[9px] text-app-muted">Signal priority was not requested. This camera has no configured intersection/direction mapping and the live source has no signal controller endpoint.</p></article>)}</div> : <div className="p-4 text-[9px] leading-5 text-app-muted">No ambulance-class track was reported in the latest selected-camera frame. No emergency priority has been applied.</div>}
+      </Panel>
       <Panel title="Signal telemetry unavailable" subtitle="The current backend does not expose controller phases, countdowns, queues, or adaptive decisions."><div className="p-5"><p className="text-[10px] leading-5 text-app-muted">{backendConnected ? 'Backend is reachable, but no signal telemetry endpoint is available.' : 'BACKEND OFFLINE · Live signal telemetry is unavailable.'} Switch to Simulation to inspect the actual local engine signal state.</p><div className="mt-4 flex flex-wrap gap-2"><button className={buttonClass} onClick={() => setSourceMode('SIMULATION')}>Switch to Simulation</button><Link to="/analytics" className={buttonClass}>Traffic analytics</Link></div></div></Panel>
       <HistoryChart history={data.history} />
     </>}

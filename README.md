@@ -28,6 +28,7 @@
 - [System Components](#-system-components)
 - [Installation](#-installation)
 - [Usage](#-usage)
+- [Live Video and Webcam Inference](#live-video-and-webcam-inference)
 - [API Endpoints](#-api-endpoints)
 - [Configuration](#-configuration)
 - [Testing](#-testing)
@@ -823,6 +824,14 @@ frontend/src/
 - **Map Integration**: MapLibre GL with custom layers
 - **Responsive Design**: Mobile-first Tailwind CSS
 
+### **Vehicle Rule Demo**
+
+The Vehicle Dashboard can opt into a deterministic, simulation-only violation scenario using vehicles already present in the shared simulation. Its switch defaults to **OFF**. When enabled, the engine assigns two over-speed targets, one counter-flow route, and one lane mismatch; the exact active IDs come from the current seeded vehicle set and are reported in simulation state. The map and table consume the same engine snapshot, so IDs, positions, lane, direction, and speed remain synchronized.
+
+Vehicle cards and event totals are calculated from current vehicle state. A stable synthetic registration label uses the `DEMO-KA` namespace and never replaces the internal vehicle ID. Confirmed events save to the existing SQLite demo database or PostgreSQL deployment through `POST /api/violations`; duplicate event keys are idempotent. Lane/direction expectations are stored alongside observed values for later DMW summaries.
+
+The dashboard can show an evidence control, but the current sources do not capture a rule-event evidence frame, so its view states that no image is available. The e-challan preview is explicitly marked **DEMO / ACADEMIC SIMULATION** and never creates a government notice or a fine. Live camera tracks remain unflagged for rules that need an unprovided speed limit, lane rule, or expected direction.
+
 ---
 
 ### **Simulation Components** (`simulation/`)
@@ -1093,6 +1102,104 @@ curl -X POST http://localhost:8000/api/simulation/stop
 
 ---
 
+## Live Video and Webcam Inference
+
+The upload and webcam controls use the same YOLO + ByteTrack inference modules, while source handling determines whether results are persistent:
+
+```text
+Browser upload or webcam validation
+  → sampled JPEG frame (default 5 FPS, one request at a time)
+  → POST /api/detection/frame
+  → shared YOLO model
+  → one ByteTrack instance per source session
+  → analytics and anomaly engine
+  → upload: persistent ingestion and live dashboard updates
+  → webcam validation: ephemeral camera ID 0 and workspace-only results
+```
+
+The video file stays in the browser. The browser sends bounded JPEG samples, not the full raw video or image frames over the WebSocket. The canvas overlay is drawn over the exact sampled frame returned by the inference request, so a slow CPU does not show boxes on a newer, mismatched frame. Track IDs persist for consecutive requests in one source session; switching sources or ending the stream closes that session. Webcam validation uses a distinct tracker session, does not create a camera record, and does not ingest metrics, violations, or anomalies into production histories. ByteTrack uses Ultralytics' implementation with project values in `config/config.yaml` (`track_high_thresh`, `track_low_thresh`, `new_track_thresh`, `track_buffer`, `match_thresh`, and `fuse_score`).
+
+Before inference starts, `GET /ai/health` loads the configured model once, initializes a probe ByteTrack instance, and runs one discarded warm-up pass. Warm-up output is never treated as traffic data. The response reports the loaded model, device, supported classes, tracker readiness, and warm-up time. `DELETE /api/detection/sessions/{session_id}` releases tracker, analytics, and anomaly state when a source ends. If loading or tracker setup fails, the endpoint returns a clear error and the UI does not draw AI boxes.
+
+The current repository model is `yolo11n.pt`. It supports COCO vehicle classes including car, bus, truck, and motorcycle (plus bicycle); it does **not** include an ambulance class. Ambulances are only identified when an ambulance-capable trained model is configured. The live signal screen can surface a verified ambulance-class track, but this project does not currently have live camera-to-intersection calibration or a backend signal-priority controller, so it does not claim to grant live emergency priority. The separate local intersection simulation is not controlled by webcam inference.
+
+For measured behavior on the checked-in illustrative clip and the local webcam, see [the live AI acceptance report](docs/LIVE_AI_ACCEPTANCE.md). The clip did not yield detections, so those timings measure pipeline execution only and do not demonstrate vehicle detection accuracy or ID stability.
+
+### Diagnose a real uploaded video
+
+The browser reports an uploaded video's filename, native resolution, and duration. Standard `HTMLVideoElement` metadata does not expose source FPS or total frame count, so use the local diagnostic CLI against the same original MP4 to inspect those values and test YOLO before ByteTrack. Save the upload locally, then run:
+
+```powershell
+.\.venv\Scripts\python.exe -m ai.detection.diagnose_video --source "C:\path\to\your-traffic-video.mp4"
+```
+
+The command logs the OpenCV video metadata, the model's actual `model.names` mapping, detections on frames 0/30/60/90/120/180, and a 0.05/0.10/0.15/0.20/0.25 confidence sweep. It writes the exact first BGR frame passed to YOLO, a pre-tracker YOLO video, and a separate ByteTrack video under `debug/`. These files are local diagnostics and are ignored by Git. Threshold sweep values are diagnostic only; they do not change the configured live threshold. A successful model load or a fast inference time alone is not evidence of accurate traffic detection.
+
+### Real-world video test workflow
+
+The Live Traffic workspace has a separate **Real-world video test** source. Choose an available MP4 from `data/real-world-traffic/catalog.json` or upload an MP4 for an isolated test. Catalog entries include the source, creator, license, and attribution. The catalog includes three genuine daylight recordings from the [UHD traffic video dataset](https://doi.org/10.5281/zenodo.10663664) (CC BY 4.0) and a genuine night clip from [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Traffic_on_bridge_at_night.webm) (CC BY 3.0); see [data/real-world-traffic/README.md](data/real-world-traffic/README.md) for attribution. The night test copy is normalized to 25 FPS from its unusual 1,000 FPS source metadata. Dataset videos are local and Git-ignored.
+
+Real-world test sessions use the existing YOLO + ByteTrack processor and show sampled-frame overlays, observed vehicle IDs, active class counts, density/flow/congestion, confidence, and inference timing. The test source is visibly labeled and its frames, violations, metrics, and anomalies are **not written to live dashboard histories**. Rule checks are only meaningful when the selected calibrated profile matches that exact camera view; uncalibrated speed remains relative image motion, not km/h.
+
+Generate reproducible offline evidence for the curated MP4s:
+
+```powershell
+.\.venv\Scripts\python.exe -m ai.detection.real_world_validation `
+  --videos data/real-world-traffic/videos/Sc10_Traffic_roundabout_static_camera.mp4 `
+          data/real-world-traffic/videos/Sc4_Road_traffic.mp4 `
+          data/real-world-traffic/videos/Sc1_Dynamic_road_traffic.mp4 `
+          data/real-world-traffic/videos/Traffic_on_bridge_at_night_25fps.mp4 `
+  --max-frames 300
+```
+
+Use `--max-frames 0` to process each full source clip. The runner saves original frame samples, YOLO-only and ByteTrack annotated videos, per-frame metrics CSV, and a JSON performance report under `data/real-world-traffic/reports/`. The report records source metadata, resolution/FPS/duration, detections, unique tracks, class distribution, confidence, latency, throughput, density, congestion, and flow. The bundled clips have no frame-level ground truth, so detection accuracy, ID switches, track fragmentation, duplicates, false detections, and misses are reported as unavailable rather than estimated. Density, congestion, and flow remain camera-dependent proxies until a test camera has a validated ROI, capacity, and virtual line. The configured YOLO11n COCO weights have no ambulance class; no ambulance test result is claimed.
+
+The real-world test and webcam validation views are intentionally separate from uploaded-video ingestion, simulation, and demo-violation data. Neither validation source creates a camera record or changes persistent history.
+
+### RTX 5060 CUDA acceleration
+
+The shared YOLO detector selects CUDA only after PyTorch can allocate and synchronize work on the NVIDIA device and the model completes its discarded warm-up inference. CUDA uses device `0`; FP16 is selected only on CUDA and can fall back to CUDA FP32 or CPU FP32 if the warm-up fails. A later CUDA inference error switches the shared detector to CPU and retries the actual frame. ByteTrack remains the existing CPU association stage and receives the actual YOLO boxes after one GPU-to-CPU transfer. Browser sampling is sequential: the next sample waits for the current inference/persistence request, so each session has at most one frame in flight and cannot accumulate an unbounded queue. OpenCV/video decoding remains on CPU.
+
+To install the pinned official Windows CUDA 13.2 wheels into the project's active virtual environment (do not run against global Python):
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --no-deps --index-url https://download.pytorch.org/whl/cu132 -r requirements-gpu-cu132.txt
+.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU fallback')"
+```
+
+The current deployment was tested with Python 3.13, PyTorch 2.15 CUDA 13.2, TorchVision 0.29.2, Ultralytics 8.4, and an NVIDIA driver that reports CUDA 13.5. CUDA libraries are bundled in the PyTorch wheel; the system CUDA toolkit is not required. `nvidia-smi` reports driver-reported GPU memory while the dashboard also distinguishes process allocated/reserved memory. A CPU-only installation remains supported; the Live Traffic workspace reports **CPU ACTIVE** when a frame is processed on CPU.
+
+The workspace displays actual AI readiness/device, configured model, precision, input resolution, current and rolling-average round-trip FPS, inference and end-to-end latency, active track count, and available VRAM. GPU telemetry is omitted when the backend is on CPU. No target FPS is asserted.
+
+Run the same first 300 frames of all four attributed real-world samples through the CPU baseline, YOLO11n/s CUDA models, 640/800/960 input sizes, and CUDA FP32/FP16:
+
+```powershell
+.\.venv\Scripts\python.exe -m ai.detection.gpu_benchmark --max-frames 300
+```
+
+The sequential runner loads one model at a time and writes `gpu_benchmark.json` and `.csv` under `data/real-world-traffic/reports/gpu-benchmark/`. Completed profiles are also checkpointed to a partial JSON file while it runs. It records decoded-frame counts, YOLO box totals, confidence, ByteTrack IDs/update time, inference/processing FPS, sampled GPU utilization when NVML is available, and peak VRAM. Detection counts and confidence are model outputs only; the clips lack ground truth and cannot establish accuracy. Use `--videos` to choose a subset, `--models yolo11n.pt` or `--models yolo11s.pt`, `--resolutions 640 800 960`, or `--skip-cpu` to omit the CPU baseline. Measured hardware, results, repeat-run notes, and limitations are in [the RTX 5060 validation report](docs/RTX5060_GPU_VALIDATION.md). For annotated videos under the selected default detector configuration, run the normal `ai.detection.real_world_validation` command above.
+
+### YOLO11n vs YOLO11s comparison and isolated webcam validation
+
+Run a timestamped comparison across the four attributed clips. The default profile matrix covers YOLO11n/YOLO11s at 640/960 in FP16; include FP32 when the GPU has capacity:
+
+```powershell
+.\.venv\Scripts\python.exe -m ai.detection.model_comparison `
+  --frames-per-video 300 `
+  --precisions fp16 fp32 `
+  --repetitions 1
+```
+
+Each run creates a unique folder below `data/real-world-traffic/reports/model-comparison/`; previous outputs are left in place. The report includes model loading and warm-up, detector-only and end-to-end latency/FPS, P95 latency, CPU/GPU telemetry, per-video track-duration distributions, sampled real inference outputs, annotated sample videos, an SVG chart, and an empty COCO annotation template with video-level training/evaluation splits. Use `--repetitions 2` for repeated measurements. Reviewed ground truth is still required before reporting precision, recall, F1, mAP, ID switches, or fragmentation.
+
+For a local USB/built-in webcam, use the terminal validator:
+
+```powershell
+.\.venv\Scripts\python.exe -m ai.detection.webcam_validator --source 0
+```
+
+Press **Q** to stop. `--source 1` selects another camera; `--no-display --max-frames 300` runs headlessly for a bounded check; `--output path\report.json` saves a local report. The validator uses the same detector and ByteTrack modules, creates an independent tracker, and never writes to application history. If no camera is available, it exits with a clear message. The Live Traffic workspace's webcam source is also labeled **Isolated Webcam Validation** and shows measured device, resolution, current/average FPS, latency, tracks, and VRAM.
+
 ## 🔌 API Endpoints
 
 ### **REST API**
@@ -1199,6 +1306,16 @@ GET /api/vehicles?camera_id=1&limit=500
 GET /api/vehicles/{vehicle_id}/tracks?since=2024-12-01T00:00:00Z
 ```
 
+**Vehicle Rule Events** (simulation labels are synthetic and remain distinct from internal track IDs):
+```http
+GET /api/violations?camera_id=1&limit=500
+POST /api/violations
+```
+
+Events carry an idempotent `event_key`, source mode, and observed/expected lane or direction when known. The storage contract keeps `challan_status=DEMO ONLY` as a non-enforcement safeguard; the Vehicle Dashboard labels simulation events as demo records and live camera events as `OBSERVED ONLY`. Live plate numbers remain `NOT READ`. PostgreSQL deployments apply the Alembic migrations; SQLite demo mode creates or upgrades the table in the existing demo database. These records are not legal enforcement notices.
+
+**Live camera road/lane context:** browser uploads and webcams can select an enabled profile from `config/camera_regions.yaml` in the Traffic Video workspace. Each configured lane maps normalized image-space polygon points to a road ID, lane ID, permitted image-space direction, lane type, vehicle restrictions, speed limit, and optional intersection ID. The default `demo-camera-01` profile is disabled and empty because no camera geometry or distance calibration was supplied. Do not enable it with guessed coordinates. Directions use the camera image axes (right=east, left=west, up=north, down=south); they are not geographic headings unless the camera is calibrated. Relative speed is shown in px/s. Speed-limit checks run only when a measured `meters_per_pixel` scale is configured. Wrong-way checks wait for the profile's configured direction-confirmation frames. A vehicle outside all configured lane polygons remains not checkable. Restart the backend after editing the YAML profile.
+
 ---
 
 #### **Frame Ingestion** (AI Pipeline → Backend)
@@ -1266,6 +1383,16 @@ Returns: Multipart MJPEG stream for browser display
 ---
 
 #### **Detection API** (Inference Only)
+
+**Real-world test catalog and video stream**:
+```http
+GET /api/real-world-videos
+GET /api/real-world-videos/{video_id}/video
+```
+
+The catalog contains only manifest-listed test MP4 files and their attribution metadata. Missing files remain unavailable until downloaded into `data/real-world-traffic/videos/`.
+
+The browser frame endpoint also accepts `source=real_world_video_test` with `camera_id=0`; this is an ephemeral identifier reserved for isolated test sessions. That source is not ingested into live database histories.
 
 ```http
 POST /api/detect/frame
@@ -1443,8 +1570,8 @@ LOG_LEVEL=INFO
 ### **Backend Tests**
 
 ```bash
-# Python unit tests
-python -m unittest discover -s tests -v
+# Python unit/API tests
+python -m pytest -q
 ```
 
 ### **Frontend Tests**
@@ -1463,6 +1590,9 @@ npm run test:demo-readiness
 
 # Simulation engine test
 npm run test:simulation
+
+# Vehicle compliance and demo-violation dashboard tests
+npm run test:vehicle-violations
 
 # Production build test
 npm run build

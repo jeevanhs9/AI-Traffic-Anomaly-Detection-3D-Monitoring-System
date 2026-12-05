@@ -9,6 +9,7 @@ from uuid import UUID
 from geoalchemy2 import Geography
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -103,6 +104,26 @@ class VehicleTrack(Base):
     )
     direction: Mapped[str | None] = mapped_column(String(16))
     lane: Mapped[str | None] = mapped_column(String(64))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    bbox: Mapped[dict[str, int] | None] = mapped_column(JSON)
+    center: Mapped[dict[str, int] | None] = mapped_column(JSON)
+    trajectory: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    is_emergency: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    road_id: Mapped[str | None] = mapped_column(String(120))
+    lane_id: Mapped[str | None] = mapped_column(String(64))
+    lane_index: Mapped[int | None] = mapped_column(Integer)
+    lane_count: Mapped[int | None] = mapped_column(Integer)
+    lane_type: Mapped[str | None] = mapped_column(String(48))
+    speed_limit_kmh: Mapped[float | None] = mapped_column(Float)
+    expected_direction: Mapped[str | None] = mapped_column(String(16))
+    intersection_id: Mapped[str | None] = mapped_column(String(120))
+    allowed_vehicle_types: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    active_violations: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    violation_severity: Mapped[str | None] = mapped_column(String(16))
+    compliance_vehicle_id: Mapped[str | None] = mapped_column(String(120))
+    compliance_context_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="not_configured", server_default=text("'not_configured'")
+    )
 
 
 class TrafficMetric(Base):
@@ -175,3 +196,52 @@ class Anomaly(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="NEW", server_default=text("'NEW'"))
     source_event_key: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+
+
+class VehicleViolation(Base):
+    """Observed vehicle-rule event; DEMO registrations never replace track IDs."""
+
+    __tablename__ = "vehicle_violations"
+    __table_args__ = (
+        UniqueConstraint("event_key", name="uq_vehicle_violations_event_key"),
+        CheckConstraint(
+            "violation_type IN ('OVER_SPEEDING', 'WRONG_WAY', 'WRONG_LANE', 'RED_LIGHT')",
+            name="ck_vehicle_violations_type",
+        ),
+        CheckConstraint("severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')", name="ck_vehicle_violations_severity"),
+        CheckConstraint("source_mode IN ('LIVE_VIDEO', 'SIMULATION')", name="ck_vehicle_violations_source"),
+        CheckConstraint("challan_status = 'DEMO ONLY'", name="ck_vehicle_violations_demo_only"),
+        CheckConstraint("speed IS NULL OR speed >= 0", name="ck_vehicle_violations_speed_nonnegative"),
+        CheckConstraint("speed_limit IS NULL OR speed_limit >= 0", name="ck_vehicle_violations_limit_nonnegative"),
+        CheckConstraint(
+            "(latitude IS NULL AND longitude IS NULL) OR (latitude IS NOT NULL AND longitude IS NOT NULL)",
+            name="ck_vehicle_violations_coordinate_pair",
+        ),
+        Index("ix_vehicle_violations_vehicle_time", "vehicle_id", "timestamp"),
+        Index("ix_vehicle_violations_camera_time", "camera_id", "timestamp"),
+        Index("ix_vehicle_violations_type_time", "violation_type", "timestamp"),
+        Index("ix_vehicle_violations_intersection_time", "intersection", "timestamp"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    event_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    vehicle_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    registration_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    vehicle_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    violation_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    speed: Mapped[float | None] = mapped_column(Float)
+    speed_limit: Mapped[float | None] = mapped_column(Float)
+    lane: Mapped[str | None] = mapped_column(String(64))
+    expected_lane: Mapped[str | None] = mapped_column(String(64))
+    direction: Mapped[str | None] = mapped_column(String(24))
+    expected_direction: Mapped[str | None] = mapped_column(String(24))
+    camera_id: Mapped[int | None] = mapped_column(ForeignKey("cameras.id", ondelete="SET NULL"))
+    location: Mapped[str | None] = mapped_column(String(300))
+    intersection: Mapped[str | None] = mapped_column(String(120))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    evidence_reference: Mapped[str | None] = mapped_column(String(500))
+    challan_status: Mapped[str] = mapped_column(String(16), nullable=False, default="DEMO ONLY", server_default=text("'DEMO ONLY'"))
+    source_mode: Mapped[str] = mapped_column(String(16), nullable=False)

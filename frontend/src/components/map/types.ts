@@ -35,6 +35,15 @@ export interface MapVehicle {
   targetSpeed?: number
   manuallyPaused?: boolean
   waitingSeconds?: number
+  /** Display-only, deterministic DEMO identity. Never a recognized real plate. */
+  registrationNumber?: string
+  /** Simulation rule context. Live tracks omit values the backend cannot establish. */
+  speedLimitKmh?: number
+  expectedLane?: number
+  expectedDirection?: string
+  violationType?: 'OVER_SPEEDING' | 'WRONG_WAY' | 'WRONG_LANE' | 'RED_LIGHT' | null
+  violationSeverity?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | null
+  violationTimestamp?: string | null
   trail: GeoPoint[]
 }
 

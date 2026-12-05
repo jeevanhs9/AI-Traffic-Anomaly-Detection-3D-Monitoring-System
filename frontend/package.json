@@ -10,7 +10,8 @@
     "test:simulation": "node --test tests/simulationEngine.test.mjs",
     "test:demo-readiness": "node --test tests/demoReadiness.test.mjs",
     "test:camera": "node --test tests/cameraSystem.test.mjs",
-    "test:visual-environment": "node --test tests/urbanEnvironment.test.mjs"
+    "test:visual-environment": "node --test tests/urbanEnvironment.test.mjs",
+    "test:vehicle-violations": "node --test tests/vehicleViolationDashboard.test.mjs && node --test tests/demoViolations.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

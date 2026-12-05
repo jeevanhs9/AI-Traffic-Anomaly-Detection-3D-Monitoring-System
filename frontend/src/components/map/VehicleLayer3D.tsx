@@ -7,6 +7,7 @@ import type { SignalVisual, SimulationTimeOfDay } from '../../demo/simulationEng
 import { TrafficCameraController, type TrafficCameraPreset } from './TrafficCameraController'
 import { createRoadScene } from './roadMesh'
 import { createUrbanEnvironment } from './UrbanEnvironment3D'
+import { createHospitalModel } from './hospitalModel'
 import { createVehicleGeometry, VEHICLE_PARTS, vehiclePaintColor } from './vehicleModels'
 import type { VehicleType } from './vehicleModels'
 
@@ -35,6 +36,7 @@ interface VehicleTrack {
 
 interface SignalBulb {
   mesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
+  glow: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
   intersectionIndex: number
   signalId: string
   side: ApproachSide
@@ -116,10 +118,15 @@ function positionAt(track: VehicleTrack, now: number): GeoPoint {
   }
 }
 
+function isActiveSignalLight(state: string, light: SignalLight, pulse: boolean): boolean {
+  return state === light || (state === 'PREPARED' && light === 'YELLOW' && pulse)
+}
+
 function colorForLight(state: string, light: SignalLight, pulse: boolean): number {
-  const active = state === light || (state === 'PREPARED' && light === 'YELLOW' && pulse)
-  if (active) return light === 'RED' ? 0xff4057 : light === 'YELLOW' ? 0xffc247 : 0x20f28a
-  return light === 'RED' ? 0x432329 : light === 'YELLOW' ? 0x3e321d : 0x17362a
+  if (isActiveSignalLight(state, light, pulse)) {
+    return light === 'RED' ? 0xff2945 : light === 'YELLOW' ? 0xffbe35 : 0x26f49a
+  }
+  return light === 'RED' ? 0x30191e : light === 'YELLOW' ? 0x2b2418 : 0x14271f
 }
 
 function closestRoadAt(point: THREE.Vector3, roads: DemoRoadEdge[], center: GeoPoint): { roadId: string; distance: number } | null {
@@ -139,6 +146,29 @@ function closestRoadAt(point: THREE.Vector3, roads: DemoRoadEdge[], center: GeoP
     }
   }
   return nearest && nearest.distance <= 10 ? nearest : null
+}
+
+function ambulanceRoutePoints(network: DemoNetwork, vehicle: MapVehicle): THREE.Vector3[] {
+  const nodes = vehicle.routeNodeIds ?? []
+  const roadIds = vehicle.routeRoadIds ?? []
+  const points: THREE.Vector3[] = []
+  for (let index = 0; index < roadIds.length; index += 1) {
+    const fromNode = nodes[index]
+    const toNode = nodes[index + 1]
+    const road = network.roads.find((candidate) => candidate.roadId === roadIds[index]
+      && ((candidate.fromNode === fromNode && candidate.toNode === toNode)
+        || (candidate.fromNode === toNode && candidate.toNode === fromNode)))
+    if (!road) continue
+    const ordered = road.fromNode === fromNode ? road.coordinates : [...road.coordinates].reverse()
+    for (const coordinate of ordered) {
+      const local = localPoint(coordinate, network.center)
+      const previous = points[points.length - 1]
+      if (!previous || Math.hypot(previous.x - local.longitude, previous.z - local.latitude) > 0.4) {
+        points.push(new THREE.Vector3(local.longitude, 0.22, local.latitude))
+      }
+    }
+  }
+  return points
 }
 
 export function VehicleLayer3D({
@@ -177,6 +207,8 @@ export function VehicleLayer3D({
   const selectedTrackRef = useRef(selectedTrackId)
   const selectedSignalRef = useRef(selectedSignalId)
   const focusPointRef = useRef(focusPoint)
+  const ambulanceRouteLineRef = useRef<THREE.Line | null>(null)
+  const syncAmbulanceRouteRef = useRef<() => void>(() => {})
   const cameraPresetRef = useRef(cameraPreset)
   const cameraPresetKeyRef = useRef(cameraPresetKey)
   const cameraDirectionRef = useRef(cameraDirection)
@@ -208,6 +240,10 @@ export function VehicleLayer3D({
   trailsVisibleRef.current = trailsVisible
   darkThemeRef.current = darkTheme
   timeOfDayRef.current = timeOfDay
+
+  useEffect(() => {
+    syncAmbulanceRouteRef.current()
+  }, [network, selectedTrackId, vehicles])
 
   // Retarget current vehicles between simulation snapshots for fluid movement.
   useEffect(() => {
@@ -251,9 +287,9 @@ export function VehicleLayer3D({
     let contextWasLost = false
     let stableContextTimer = 0
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(darkTheme ? 0x0b1419 : 0xdce5e0)
-    scene.fog = new THREE.FogExp2(darkTheme ? 0x0b1419 : 0xdce5e0, 0.0003)
-    const camera = new THREE.PerspectiveCamera(54, 1, 0.1, 5_000)
+    scene.background = new THREE.Color(darkTheme ? 0x0b1419 : 0xcbd5d1)
+    scene.fog = new THREE.FogExp2(darkTheme ? 0x0b1419 : 0xcbd5d1, 0.00042)
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 5_000)
     const cameraTarget = new THREE.Vector3()
     const desiredCameraTarget = new THREE.Vector3()
     const desiredCameraPosition = new THREE.Vector3()
@@ -301,6 +337,38 @@ export function VehicleLayer3D({
     disposableMaterials.add(trailMaterial)
     disposableMaterials.add(selectedRingMaterial)
 
+    const ambulanceRouteMaterial = new THREE.LineBasicMaterial({
+      color: darkTheme ? 0x52edc0 : 0x087f72,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    const ambulanceRouteLine = new THREE.Line(new THREE.BufferGeometry(), ambulanceRouteMaterial)
+    ambulanceRouteLine.name = 'simulated-ambulance-route'
+    ambulanceRouteLine.frustumCulled = false
+    ambulanceRouteLine.visible = false
+    scene.add(ambulanceRouteLine)
+    disposableMaterials.add(ambulanceRouteMaterial)
+    ambulanceRouteLineRef.current = ambulanceRouteLine
+
+    const syncAmbulanceRoute = () => {
+      const ambulance = vehiclesRef.current.find((vehicle) => vehicle.isEmergency)
+      if (!ambulance) {
+        ambulanceRouteLine.visible = false
+        return
+      }
+      const signature = ambulance.id + ':' + (ambulance.routeRoadIds ?? []).join('|') + ':' + (ambulance.routeNodeIds ?? []).join('|')
+      if (ambulanceRouteLine.userData.signature !== signature) {
+        ambulanceRouteLine.geometry.dispose()
+        const routePoints = ambulanceRoutePoints(network, ambulance)
+        ambulanceRouteLine.geometry = new THREE.BufferGeometry().setFromPoints(routePoints)
+        ambulanceRouteLine.userData.signature = signature
+      }
+      ambulanceRouteLine.visible = ambulance.state !== 'ARRIVED' || selectedTrackRef.current === ambulance.trackId
+    }
+    syncAmbulanceRouteRef.current = syncAmbulanceRoute
+
     const ambient = new THREE.AmbientLight(0xd9e4e7, 1.25)
     const hemisphere = new THREE.HemisphereLight(0xabc4d0, 0x24342d, 0.52)
     const sun = new THREE.DirectionalLight(0xe9f4f2, 2.1)
@@ -329,6 +397,7 @@ export function VehicleLayer3D({
     const visualCounts = urbanEnvironment.userData.visualCounts as Record<string, number> | undefined
     buildingCount = Object.values(visualCounts ?? {}).reduce((total, count) => total + count, 0)
     scene.add(urbanEnvironment)
+    scene.add(createHospitalModel(network, darkTheme))
     const windowLayer = urbanEnvironment.getObjectByName('urban-window-light-instances')
     const windowMaterial = windowLayer instanceof THREE.InstancedMesh && windowLayer.material instanceof THREE.MeshStandardMaterial
       ? windowLayer.material
@@ -342,15 +411,18 @@ export function VehicleLayer3D({
     const poleGeometry = new THREE.CylinderGeometry(0.2, 0.24, 4.7, 8)
     const poleMaterial = new THREE.MeshStandardMaterial({ color: 0x899694, roughness: 0.7, metalness: 0.2 })
     const signalArmGeometry = new THREE.BoxGeometry(0.16, 0.16, 1.8)
-    const housingGeometry = new THREE.BoxGeometry(0.98, 1.8, 0.64)
-    const backplateGeometry = new THREE.BoxGeometry(1.12, 2.02, 0.14)
-    const visorGeometry = new THREE.BoxGeometry(0.78, 0.12, 0.46)
+    const housingGeometry = new THREE.BoxGeometry(1.04, 2.12, 0.64)
+    const backplateGeometry = new THREE.BoxGeometry(1.2, 2.3, 0.14)
+    const visorGeometry = new THREE.BoxGeometry(0.88, 0.12, 0.46)
     const pedestrianSignalGeometry = new THREE.BoxGeometry(0.5, 0.82, 0.34)
     const pedestrianDisplayGeometry = new THREE.BoxGeometry(0.28, 0.42, 0.05)
     const housingMaterial = new THREE.MeshStandardMaterial({ color: 0x111b20, roughness: 0.45, metalness: 0.15 })
     const backplateMaterial = new THREE.MeshStandardMaterial({ color: 0x29383d, roughness: 0.55, metalness: 0.26 })
     const pedestrianDisplayMaterial = new THREE.MeshBasicMaterial({ color: 0x27363a })
-    const bulbGeometry = new THREE.SphereGeometry(0.34, 14, 10)
+    const bulbGeometry = new THREE.SphereGeometry(0.36, 16, 12)
+    const glowGeometry = new THREE.SphereGeometry(0.68, 12, 8)
+    const lensBezelGeometry = new THREE.TorusGeometry(0.37, 0.055, 6, 18)
+    const lensBezelMaterial = new THREE.MeshStandardMaterial({ color: 0x070c0f, roughness: 0.3, metalness: 0.18 })
     const intersectionPickGeometry = new THREE.CircleGeometry(13, 24)
     const intersectionPickMaterial = new THREE.MeshBasicMaterial({
       color: 0xffffff,
@@ -367,11 +439,14 @@ export function VehicleLayer3D({
     disposableGeometries.add(pedestrianSignalGeometry)
     disposableGeometries.add(pedestrianDisplayGeometry)
     disposableGeometries.add(bulbGeometry)
+    disposableGeometries.add(glowGeometry)
+    disposableGeometries.add(lensBezelGeometry)
     disposableGeometries.add(intersectionPickGeometry)
     disposableMaterials.add(poleMaterial)
     disposableMaterials.add(housingMaterial)
     disposableMaterials.add(backplateMaterial)
     disposableMaterials.add(pedestrianDisplayMaterial)
+    disposableMaterials.add(lensBezelMaterial)
     disposableMaterials.add(intersectionPickMaterial)
     // Use the stable network geometry instead of the first engine snapshot:
     // React can mount this renderer before the simulation publishes signals.
@@ -412,15 +487,33 @@ export function VehicleLayer3D({
         head.add(housing)
         LIGHTS.forEach((light, index) => {
           const initialState = signals[intersectionIndex]?.approaches[side] ?? 'RED'
-          const material = new THREE.MeshBasicMaterial({ color: colorForLight(initialState, light, false), toneMapped: false })
+          const initialColor = colorForLight(initialState, light, false)
+          const material = new THREE.MeshBasicMaterial({ color: initialColor, toneMapped: false })
           disposableMaterials.add(material)
           const bulb = new THREE.Mesh(bulbGeometry, material)
-          bulb.position.set(0, 0.5 - index * 0.52, 0.35)
+          const bulbY = 0.62 - index * 0.62
+          bulb.position.set(0, bulbY, 0.36)
           head.add(bulb)
+          const glowMaterial = new THREE.MeshBasicMaterial({
+            color: initialColor,
+            transparent: true,
+            opacity: 0.18,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            toneMapped: false,
+          })
+          disposableMaterials.add(glowMaterial)
+          const glow = new THREE.Mesh(glowGeometry, glowMaterial)
+          glow.position.copy(bulb.position)
+          glow.visible = isActiveSignalLight(initialState, light, false)
+          head.add(glow)
+          const bezel = new THREE.Mesh(lensBezelGeometry, lensBezelMaterial)
+          bezel.position.set(0, bulbY, 0.39)
+          head.add(bezel)
           const visor = new THREE.Mesh(visorGeometry, housingMaterial)
-          visor.position.set(0, 0.78 - index * 0.52, 0.43)
+          visor.position.set(0, bulbY + 0.4, 0.45)
           head.add(visor)
-          signalBulbs.push({ mesh: bulb, intersectionIndex, signalId, side, light })
+          signalBulbs.push({ mesh: bulb, glow, intersectionIndex, signalId, side, light })
         })
         scene.add(head)
       }
@@ -487,7 +580,7 @@ export function VehicleLayer3D({
     const minZ = networkCoordinates.length ? Math.min(...networkCoordinates.map((point) => point.latitude)) : -190
     const maxZ = networkCoordinates.length ? Math.max(...networkCoordinates.map((point) => point.latitude)) : 190
     const networkSpan = Math.max(maxX - minX, maxZ - minZ)
-    const initialDistance = Math.max(230, networkSpan * 1.15, overview ? 410 : 260)
+    const initialDistance = Math.max(220, networkSpan * 1.04, overview ? 370 : 250)
     camera.far = Math.max(5_000, initialDistance * 5)
     camera.updateProjectionMatrix()
     const resize = () => {
@@ -514,7 +607,7 @@ export function VehicleLayer3D({
     try {
       renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' })
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-      renderer.setClearColor(darkTheme ? 0x0b1419 : 0xdce5e0, 1)
+      renderer.setClearColor(darkTheme ? 0x0b1419 : 0xcbd5d1, 1)
       renderer.outputColorSpace = THREE.SRGBColorSpace
       renderer.shadowMap.enabled = false
       resize()
@@ -690,6 +783,7 @@ export function VehicleLayer3D({
         onFpsChangeRef.current?.(null)
         return
       }
+      syncAmbulanceRouteRef.current()
       frameCount += 1
       if (time - statsTime >= 1_000) {
         const context = renderer.getContext()
@@ -717,18 +811,19 @@ export function VehicleLayer3D({
       const environmentKey = `${environment}:${darkThemeRef.current}`
       if (environmentKey !== lastEnvironmentKey) {
         lastEnvironmentKey = environmentKey
-        targetBackgroundColor.setHex(night ? 0x101a27 : warm ? 0x362820 : darkThemeRef.current ? 0x111d23 : 0xdce5e0)
+        targetBackgroundColor.setHex(night ? 0x101a27 : warm ? 0x362820 : darkThemeRef.current ? 0x111d23 : 0xcbd5d1)
         const dark = darkThemeRef.current
-        const ground = dark ? night ? 0x142126 : 0x17252a : 0xd7dfe0
+        const ground = dark ? night ? 0x142126 : 0x17252a : 0xc2ccc7
         const roadPalette: Record<string, number> = {
           'simulation-ground': ground,
-          'simulation-sidewalks': dark ? 0x4b585b : 0xb8c2c4,
+          'simulation-sidewalks': dark ? 0x4b585b : 0xaebbb7,
           'simulation-asphalt': dark ? 0x273236 : 0x40484c,
           'simulation-road-edges': dark ? 0xa5b1ae : 0xf7f6ef,
           'simulation-turn-arrows': dark ? 0xdfe6e1 : 0xffffff,
           'simulation-junctions': dark ? 0x2b373b : 0x465054,
           'simulation-curbs': dark ? 0x899697 : 0xe3e7e5,
-          'simulation-lane-markings': dark ? 0xe8d486 : 0xf2d45e,
+          'simulation-lane-markings': dark ? 0xe5ebe8 : 0xf4f5f0,
+          'simulation-center-lines': dark ? 0xe4bc5a : 0xd9aa45,
           'simulation-crosswalks': dark ? 0xe6e8e2 : 0xf8faf5,
           'simulation-stop-lines': 0xffffff,
         }
@@ -741,11 +836,12 @@ export function VehicleLayer3D({
           if (material instanceof THREE.MeshBasicMaterial) material.color.setHex(night ? 0xfff1c6 : warm ? 0xd8c7a1 : 0x8c9692)
         }
       }
-      const ambientIntensity = night ? 0.62 : environment === 'NOON' ? 1.55 : 1.18
+      const darkPalette = darkThemeRef.current
+      const ambientIntensity = night ? 0.62 : environment === 'NOON' ? darkPalette ? 1.55 : 1.05 : darkPalette ? 1.18 : 0.92
       ambient.intensity += (ambientIntensity - ambient.intensity) * 0.035
       hemisphere.intensity += ((night ? 0.66 : warm ? 0.62 : 0.52) - hemisphere.intensity) * 0.035
-      sun.intensity += ((night ? 0.3 : warm ? 1.45 : environment === 'NOON' ? 2.5 : 2.0) - sun.intensity) * 0.035
-      fill.intensity += ((night ? 0.9 : 0.75) - fill.intensity) * 0.035
+      sun.intensity += ((night ? 0.3 : warm ? 1.45 : environment === 'NOON' ? darkPalette ? 2.5 : 1.9 : darkPalette ? 2.0 : 1.6) - sun.intensity) * 0.035
+      fill.intensity += ((night ? 0.9 : darkPalette ? 0.75 : 0.48) - fill.intensity) * 0.035
       sun.color.set(night ? 0x91a8cf : warm ? 0xffc27b : 0xe9f4f2)
       const beaconOn = Math.floor(time / 260) % 2 === 0
       for (const [name, mesh] of modelMeshes) {
@@ -877,7 +973,11 @@ export function VehicleLayer3D({
       const pulse = Math.floor(time / 260) % 2 === 0
       for (const bulb of signalBulbs) {
         const state = currentSignals[bulb.intersectionIndex]?.approaches[bulb.side] ?? 'RED'
-        bulb.mesh.material.color.setHex(colorForLight(state, bulb.light, pulse))
+        const color = colorForLight(state, bulb.light, pulse)
+        const active = isActiveSignalLight(state, bulb.light, pulse)
+        bulb.mesh.material.color.setHex(color)
+        bulb.glow.material.color.setHex(color)
+        bulb.glow.visible = active
       }
       const selectedSignal = signalsRef.current.find((signal) => signal.id === selectedSignalRef.current)
       if (selectedSignal) {
@@ -915,6 +1015,8 @@ export function VehicleLayer3D({
       disposeSceneResources()
       renderer?.dispose()
       renderer = null
+      ambulanceRouteLineRef.current = null
+      syncAmbulanceRouteRef.current = () => {}
       tracksRef.current.clear()
     }
   }, [network, visible])

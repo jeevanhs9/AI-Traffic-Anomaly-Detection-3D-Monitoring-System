@@ -1,0 +1,33 @@
+# Camera-specific normalized image polygons. Add a profile only after drawing
+# lane polygons on frames from that exact camera/stream. No camera is calibrated
+# by default, so live lane, wrong-way, and speed-limit checks remain disabled.
+profiles:
+  demo-camera-01:
+    name: "Demo camera 01 · calibration required"
+    enabled: false
+    meters_per_pixel: null
+    speed_tolerance_kmh: 5
+    speed_clearance_kmh: 3
+    speed_confirmation_seconds: 3
+    direction_confirmation_frames: 5
+    lanes: []
+
+# Lane profile format after manual calibration:
+# profiles:
+#   camera-01-eastbound:
+#     name: "Camera 01 eastbound approaches"
+#     enabled: true
+#     meters_per_pixel: null # Set from a measured calibration before km/h checks.
+#     speed_tolerance_kmh: 5
+#     speed_clearance_kmh: 3
+#     speed_confirmation_seconds: 3
+#     direction_confirmation_frames: 5
+#     lanes:
+#       - lane_id: "L1"
+#         road_id: "demo-road-1"
+#         polygon_normalized: [] # Add >=3 measured [x,y] vertices in 0..1.
+#         allowed_direction: "east"
+#         lane_type: "GENERAL"
+#         allowed_vehicle_types: [car, motorcycle, bus, truck]
+#         speed_limit_kmh: 50
+#         intersection_id: "INTERSECTION-01"

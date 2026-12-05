@@ -30,8 +30,20 @@ export interface DemoNetwork {
   nodes: Map<string, DemoNode>
   roads: DemoRoadEdge[]
   intersections: DemoNode[]
+  hospital: HospitalDestination
   roadPaths: RoadPath[]
   isFallback: boolean
+}
+
+export interface HospitalDestination {
+  id: 'city-general-hospital'
+  name: string
+  department: string
+  availability: string
+  nodeId: string
+  roadId: string
+  /** Road-side emergency entrance connected to the local network. */
+  position: GeoPoint
 }
 
 const CONNECTION_RADIUS_METERS = 22
@@ -43,6 +55,97 @@ function metersBetween(left: GeoPoint, right: GeoPoint): number {
   const a = Math.sin(dLat / 2) ** 2
     + Math.cos(left.latitude * radians) * Math.cos(right.latitude * radians) * Math.sin(dLon / 2) ** 2
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+function hasThreeSignalRouteToHospital(
+  destinationNode: string,
+  roads: DemoRoadEdge[],
+  intersections: DemoNode[],
+  entranceRoadId: string,
+): boolean {
+  const signalIds = new Set(intersections.map((node) => node.id))
+  const adjacency = new Map<string, Array<{ nodeId: string; roadId: string }>>()
+  const add = (fromNode: string, toNode: string, roadId: string) => {
+    const next = adjacency.get(fromNode) ?? []
+    next.push({ nodeId: toNode, roadId })
+    adjacency.set(fromNode, next)
+  }
+  for (const road of roads) {
+    add(road.fromNode, road.toNode, road.roadId)
+    if (road.direction === 'two-way') add(road.toNode, road.fromNode, road.roadId)
+  }
+
+  // Start on a real road approach with enough length for a safe ambulance spawn.
+  const entries = roads.flatMap((road) => {
+    const values = [{ fromNode: road.fromNode, toNode: road.toNode, lengthMeters: road.lengthMeters }]
+    if (road.direction === 'two-way') values.push({ fromNode: road.toNode, toNode: road.fromNode, lengthMeters: road.lengthMeters })
+    return values
+  }).filter((road) => road.lengthMeters >= 60
+    && !signalIds.has(road.fromNode)
+    && signalIds.has(road.toNode))
+
+  for (const entry of entries) {
+    const queue = [{ nodeId: entry.toNode, visitedSignals: [entry.toNode] }]
+    const seen = new Set<string>()
+    while (queue.length) {
+      const current = queue.shift()!
+      const key = current.nodeId + '|' + [...current.visitedSignals].sort().join(',')
+      if (seen.has(key)) continue
+      seen.add(key)
+      for (const next of adjacency.get(current.nodeId) ?? []) {
+        if (next.nodeId === destinationNode && next.roadId === entranceRoadId && current.visitedSignals.length >= 3) return true
+        if (next.nodeId === destinationNode) continue
+        let visitedSignals = current.visitedSignals
+        if (signalIds.has(next.nodeId)) {
+          if (visitedSignals.length >= 3 || visitedSignals.includes(next.nodeId)) continue
+          visitedSignals = [...visitedSignals, next.nodeId]
+        }
+        queue.push({ nodeId: next.nodeId, visitedSignals })
+      }
+    }
+  }
+  return false
+}
+
+function selectHospitalDestination(
+  nodes: DemoNode[],
+  roads: DemoRoadEdge[],
+  intersections: DemoNode[],
+  center: GeoPoint,
+): HospitalDestination | null {
+  const signalIds = new Set(intersections.map((node) => node.id))
+  const candidates = nodes
+    .filter((node) => !signalIds.has(node.id) && node.edgeIds.length > 0 && node.edgeIds.length <= 2)
+    .map((node) => {
+      const connections = roads
+        .filter((edge) => edge.fromNode === node.id || edge.toNode === node.id)
+        .sort((left, right) => {
+          const leftPoint = left.fromNode === node.id ? left.coordinates[0] : left.coordinates[left.coordinates.length - 1]
+          const rightPoint = right.fromNode === node.id ? right.coordinates[0] : right.coordinates[right.coordinates.length - 1]
+          return metersBetween(leftPoint, node.point) - metersBetween(rightPoint, node.point)
+        })
+      const road = connections.find((edge) => hasThreeSignalRouteToHospital(node.id, roads, intersections, edge.roadId))
+      return road ? { node, road } : null
+    })
+    .filter((candidate): candidate is { node: DemoNode; road: DemoRoadEdge } => Boolean(candidate))
+    .sort((left, right) => {
+      if (left.node.edgeIds.length !== right.node.edgeIds.length) return left.node.edgeIds.length - right.node.edgeIds.length
+      const distance = metersBetween(right.node.point, center) - metersBetween(left.node.point, center)
+      return Math.abs(distance) > 0.5 ? distance : right.node.point.latitude - left.node.point.latitude
+    })
+  const candidate = candidates[0]
+  if (!candidate) return null
+  const { node, road } = candidate
+  const position = road.fromNode === node.id ? road.coordinates[0] : road.coordinates[road.coordinates.length - 1]
+  return {
+    id: 'city-general-hospital',
+    name: 'City General Hospital',
+    department: 'Emergency Department',
+    availability: '24/7',
+    nodeId: node.id,
+    roadId: road.roadId,
+    position,
+  }
 }
 
 function createGraph(paths: RoadPath[], center: GeoPoint): DemoNetwork | null {
@@ -116,12 +219,20 @@ function createGraph(paths: RoadPath[], center: GeoPoint): DemoNetwork | null {
 
   const selectedNodeIds = new Set(localNodes.map((node) => node.id))
   const selectedRoads = localRoads.filter((road) => selectedNodeIds.has(road.fromNode) && selectedNodeIds.has(road.toNode))
+  const selectedNodes = localNodes.map((node) => ({
+    ...node,
+    edgeIds: node.edgeIds.filter((id) => selectedRoads.some((road) => road.id === id)),
+  }))
+  const selectedIntersections = intersections.filter((node) => selectedNodeIds.has(node.id))
+  const hospital = selectHospitalDestination(selectedNodes, selectedRoads, selectedIntersections, center)
+  if (!hospital) return null
   const selectedEdges = new Set(selectedRoads.map((road) => road.roadId))
   return {
     center,
-    nodes: new Map(localNodes.map((node) => [node.id, { ...node, edgeIds: node.edgeIds.filter((id) => selectedRoads.some((road) => road.id === id)) }])),
+    nodes: new Map(selectedNodes.map((node) => [node.id, node])),
     roads: selectedRoads,
-    intersections,
+    intersections: selectedIntersections,
+    hospital,
     roadPaths: roadPaths.filter((path) => selectedEdges.has(path.id)),
     isFallback: false,
   }
@@ -208,7 +319,9 @@ function fallbackNetwork(center: GeoPoint): DemoNetwork {
   }
   const nodes = [...grid.values()]
   const intersections = [grid.get('0,0')!, grid.get('0,1')!, grid.get('1,0')!]
-  return { center, nodes: new Map(nodes.map((node) => [node.id, node])), roads, intersections, roadPaths, isFallback: true }
+  const hospital = selectHospitalDestination(nodes, roads, intersections, center)
+  if (!hospital) throw new Error('The local demo road grid must have a reachable hospital entrance.')
+  return { center, nodes: new Map(nodes.map((node) => [node.id, node])), roads, intersections, hospital, roadPaths, isFallback: true }
 }
 
 export function buildDemoNetwork(paths: RoadPath[], cameraCenter?: GeoPoint | null): DemoNetwork {

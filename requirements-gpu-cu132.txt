@@ -1,0 +1,5 @@
+# Optional CUDA acceleration for Windows with NVIDIA Blackwell GPUs.
+# Install only inside the project's virtual environment:
+# python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cu132 -r requirements-gpu-cu132.txt
+torch==2.15.0
+torchvision==0.29.2

@@ -34,6 +34,7 @@ export interface SimulationRuntime {
   resume: () => void
   setScenario: (scenario: SimulationScenario) => void
   setSignalMode: (mode: SignalMode) => void
+  setDemoViolationsEnabled: (enabled: boolean) => void
   refresh: () => void
 }
 
@@ -190,6 +191,10 @@ export function TrafficProvider({ children }: PropsWithChildren) {
     engine.setSignalMode(mode)
     setSnapshot(engine.getSnapshot())
   }, [engine])
+  const setDemoViolationsEnabled = useCallback((enabled: boolean) => {
+    engine.setDemoViolationsEnabled(enabled)
+    setSnapshot(engine.getSnapshot())
+  }, [engine])
   const startDemo = useCallback(() => {
     stopAutoDemo()
     engine.reset('ADAPTIVE')
@@ -334,8 +339,9 @@ export function TrafficProvider({ children }: PropsWithChildren) {
     resume,
     setScenario,
     setSignalMode,
+    setDemoViolationsEnabled,
     refresh,
-  }), [engine, network, snapshot, simulationHistory, runtimeRunning, autoDemoRunning, autoDemoPhase, startDemo, startAutoDemo, stopAutoDemo, reset, pause, resume, setScenario, setSignalMode, refresh])
+  }), [engine, network, snapshot, simulationHistory, runtimeRunning, autoDemoRunning, autoDemoPhase, startDemo, startAutoDemo, stopAutoDemo, reset, pause, resume, setScenario, setSignalMode, setDemoViolationsEnabled, refresh])
 
   const runtime = useMemo(() => buildTrafficRuntimeState({
     sourceMode,

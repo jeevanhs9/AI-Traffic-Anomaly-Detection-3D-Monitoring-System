@@ -1,0 +1,8 @@
+# pre-upgrade audit
+Python 3.13.15, 64-bit Windows, project interpreter: .venv\Scripts\python.exe
+NVIDIA device: GeForce RTX 5060 Laptop GPU, 8151 MiB VRAM
+NVIDIA driver: 621.47; nvidia-smi reports CUDA UMD 13.5
+pip freeze snapshot: pip-freeze.before.txt
+requirements snapshot: requirements.txt.before
+pyvenv snapshot: pyvenv.cfg.before
+Observed site-packages contained torch-2.14.1+cu130.dist-info and torchvision-0.29.1+cu130.dist-info, but pip did not recognize them and importing torch failed because torch.torch_version was missing. Treating this pre-upgrade environment as an incomplete/corrupt PyTorch installation; CUDA inference was not verified.

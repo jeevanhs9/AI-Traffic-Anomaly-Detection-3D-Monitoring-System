@@ -5,6 +5,27 @@ import { createVehicleGeometry, VEHICLE_PARTS, type VehicleType } from '../map/v
 
 interface HeroCitySceneProps {
   progress: RefObject<number>
+  /** A section-selected camera target; this stays unchanged between story beats. */
+  cameraShot: RefObject<number>
+}
+
+type CameraPresetId =
+  | 'CITY_AERIAL'
+  | 'INTERSECTION'
+  | 'CCTV_APPROACH'
+  | 'CAMERA_VISION'
+  | 'AI_TRACKING'
+  | 'NETWORK_OVERVIEW'
+  | 'SIGNAL_CLOSEUP'
+  | 'EMERGENCY'
+  | 'AMBULANCE_FOLLOW'
+  | 'FINAL_PULLBACK'
+
+interface CameraShot {
+  id: CameraPresetId
+  position: THREE.Vector3
+  target: THREE.Vector3
+  fov: number
 }
 
 type SignalState = 'red' | 'amber' | 'green'
@@ -32,6 +53,7 @@ interface MovingVehicle {
   emergencyDispatched: boolean
   arrived: boolean
   label?: THREE.Sprite
+  detectionBox?: THREE.LineSegments
   anomalyRing?: THREE.Mesh
   sirenLights?: THREE.PointLight[]
 }
@@ -50,6 +72,17 @@ interface VehicleSpec {
   emergency?: boolean
   turn?: boolean
 }
+
+interface CameraView {
+  lensPosition: THREE.Vector3
+  direction: THREE.Vector3
+}
+
+const TRACKING_STORY_LABELS = new Map<number, { id: number; confidence: string; speed: number }>([
+  [21, { id: 218, confidence: '97%', speed: 48 }],
+  [23, { id: 263, confidence: '95%', speed: 29 }],
+  [27, { id: 241, confidence: '96%', speed: 12 }],
+])
 
 interface FlowParticle {
   route: THREE.CatmullRomCurve3
@@ -86,16 +119,16 @@ function makeEnvironment(dark: boolean) {
     gradient.addColorStop(1, '#151a1c')
   } else {
     gradient.addColorStop(0, '#8fb9cd')
-    gradient.addColorStop(0.44, '#d8d8ca')
-    gradient.addColorStop(0.58, '#efc79c')
-    gradient.addColorStop(0.7, '#d1b291')
-    gradient.addColorStop(1, '#827b68')
+    gradient.addColorStop(0.44, '#c6d4d3')
+    gradient.addColorStop(0.58, '#d7cbb6')
+    gradient.addColorStop(0.7, '#9ca49a')
+    gradient.addColorStop(1, '#6f7e75')
   }
   context.fillStyle = gradient
   context.fillRect(0, 0, canvas.width, canvas.height)
   const sun = context.createRadialGradient(760, 300, 8, 760, 300, 180)
-  sun.addColorStop(0, dark ? 'rgba(255, 189, 125, .7)' : 'rgba(255, 233, 187, .75)')
-  sun.addColorStop(0.28, dark ? 'rgba(238, 160, 103, .2)' : 'rgba(255, 224, 176, .22)')
+  sun.addColorStop(0, dark ? 'rgba(255, 189, 125, .7)' : 'rgba(255, 239, 207, .58)')
+  sun.addColorStop(0.28, dark ? 'rgba(238, 160, 103, .2)' : 'rgba(234, 225, 204, .18)')
   sun.addColorStop(1, 'rgba(255, 220, 180, 0)')
   context.fillStyle = sun
   context.fillRect(560, 120, 400, 360)
@@ -149,13 +182,15 @@ function makeGroundTexture(dark: boolean) {
   canvas.height = 256
   const context = canvas.getContext('2d')
   if (!context) return null
-  context.fillStyle = dark ? '#454a40' : '#968d79'
+  context.fillStyle = dark ? '#454a40' : '#7d8978'
   context.fillRect(0, 0, canvas.width, canvas.height)
   const random = seededRandom(dark ? 4756 : 6547)
-  for (let index = 0; index < 75; index += 1) {
-    const tone = random() > 0.5 ? 'rgba(18,25,21,.09)' : 'rgba(230,218,192,.08)'
+  for (let index = 0; index < 280; index += 1) {
+    const tone = random() > 0.5 ? 'rgba(18,25,21,.055)' : 'rgba(219,224,201,.06)'
     context.fillStyle = tone
-    context.fillRect(random() * 256, random() * 256, 12 + random() * 36, 8 + random() * 26)
+    context.beginPath()
+    context.ellipse(random() * 256, random() * 256, 1 + random() * 5, 1 + random() * 3, random() * Math.PI, 0, Math.PI * 2)
+    context.fill()
   }
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
@@ -174,10 +209,10 @@ function addSky(scene: THREE.Scene, dark: boolean) {
       depthWrite: false,
       toneMapped: false,
       uniforms: {
-        horizon: { value: new THREE.Color(dark ? 0x8b6857 : 0xf1c99e) },
+        horizon: { value: new THREE.Color(dark ? 0x8b6857 : 0xd7d7ca) },
         upperSky: { value: new THREE.Color(dark ? 0x26394a : 0x9fc4d4) },
         zenith: { value: new THREE.Color(dark ? 0x111c27 : 0x7ba9c0) },
-        sunGlow: { value: new THREE.Color(dark ? 0xe3a06c : 0xffe0b0) },
+        sunGlow: { value: new THREE.Color(dark ? 0xe3a06c : 0xffe8c4) },
       },
       vertexShader: 'varying float vSkyHeight; varying vec3 vSkyDirection; void main(){ vec3 p=normalize(position); vSkyHeight=p.y; vSkyDirection=p; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
       fragmentShader: 'uniform vec3 horizon; uniform vec3 upperSky; uniform vec3 zenith; uniform vec3 sunGlow; varying float vSkyHeight; varying vec3 vSkyDirection; void main(){ float h=smoothstep(-0.2,0.72,vSkyHeight); vec3 c=mix(horizon,upperSky,h); c=mix(c,zenith,smoothstep(0.4,1.0,vSkyHeight)); float sun=exp(-length(vSkyDirection-vec3(0.48,0.22,0.0))*8.0); c=mix(c,sunGlow,sun*0.38); gl_FragColor=vec4(c,1.0); }',
@@ -209,7 +244,7 @@ function addRoad(scene: THREE.Scene, dark: boolean, asphalt: THREE.CanvasTexture
   const groundTexture = makeGroundTexture(dark)
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(380, 380),
-    new THREE.MeshStandardMaterial({ color: dark ? 0x414840 : 0x948d78, map: groundTexture ?? undefined, roughness: 0.94 }),
+    new THREE.MeshStandardMaterial({ color: dark ? 0x414840 : 0x7d8978, map: groundTexture ?? undefined, roughness: 0.94 }),
   )
   ground.rotation.x = -Math.PI / 2
   ground.position.y = -0.15
@@ -242,8 +277,8 @@ function addRoad(scene: THREE.Scene, dark: boolean, asphalt: THREE.CanvasTexture
   })
   scene.add(roadEastWest, roadNorthSouth, ...connectedRoads)
 
-  const paving = new THREE.MeshStandardMaterial({ color: dark ? 0x77766c : 0xcac2b2, roughness: 0.9 })
-  const curb = new THREE.MeshStandardMaterial({ color: dark ? 0xa49b87 : 0xe0d8c7, roughness: 0.82 })
+  const paving = new THREE.MeshStandardMaterial({ color: dark ? 0x77766c : 0xb3b5aa, roughness: 0.9 })
+  const curb = new THREE.MeshStandardMaterial({ color: dark ? 0xa49b87 : 0xc6c8bc, roughness: 0.82 })
   for (const side of [-1, 1]) {
     const eastWestWalk = new THREE.Mesh(new THREE.BoxGeometry(280, 0.2, 4.2), paving)
     eastWestWalk.position.set(0, -0.02, side * 13.1)
@@ -291,30 +326,62 @@ function addRoad(scene: THREE.Scene, dark: boolean, asphalt: THREE.CanvasTexture
   scene.add(...centerLines)
 
   const stopLines: THREE.Mesh[] = []
-  for (const x of [-11.5, 11.5]) {
-    const line = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.035, 18.3), lineWhite)
-    line.position.set(x, 0.025, 0)
-    stopLines.push(line)
-  }
-  for (const z of [-11.5, 11.5]) {
-    const line = new THREE.Mesh(new THREE.BoxGeometry(18.3, 0.035, 0.32), lineWhite)
-    line.position.set(0, 0.026, z)
-    stopLines.push(line)
+  for (const centerX of [-72, 0, 72]) {
+    for (const x of [centerX - 11.5, centerX + 11.5]) {
+      const line = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.035, 18.3), lineWhite)
+      line.position.set(x, 0.025, 0)
+      stopLines.push(line)
+    }
+    for (const z of [-11.5, 11.5]) {
+      const line = new THREE.Mesh(new THREE.BoxGeometry(18.3, 0.035, 0.32), lineWhite)
+      line.position.set(centerX, 0.026, z)
+      stopLines.push(line)
+    }
   }
   scene.add(...stopLines)
 
   const crosswalk: THREE.Mesh[] = []
-  for (const side of [-1, 1]) {
-    for (let index = 0; index < 7; index += 1) {
-      const offset = -8.8 + index * 2.8
-      const across = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.035, 0.72), lineWhite)
-      across.position.set(offset, 0.03, side * 15.2)
-      const along = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.035, 1.5), lineWhite)
-      along.position.set(side * 15.2, 0.031, offset)
-      crosswalk.push(across, along)
+  for (const centerX of [-72, 0, 72]) {
+    for (const side of [-1, 1]) {
+      for (let index = 0; index < 7; index += 1) {
+        const offset = -8.8 + index * 2.8
+        const across = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.035, 0.72), lineWhite)
+        across.position.set(centerX + offset, 0.03, side * 15.2)
+        const along = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.035, 1.5), lineWhite)
+        along.position.set(centerX + side * 15.2, 0.031, offset)
+        crosswalk.push(across, along)
+      }
     }
   }
   scene.add(...crosswalk)
+
+  const arrowShape = new THREE.Shape()
+  arrowShape.moveTo(0, 3.2)
+  arrowShape.lineTo(1.2, 0.6)
+  arrowShape.lineTo(0.45, 0.6)
+  arrowShape.lineTo(0.45, -2.6)
+  arrowShape.lineTo(-0.45, -2.6)
+  arrowShape.lineTo(-0.45, 0.6)
+  arrowShape.lineTo(-1.2, 0.6)
+  arrowShape.closePath()
+  const arrowGeometry = new THREE.ShapeGeometry(arrowShape)
+  arrowGeometry.rotateX(-Math.PI / 2)
+  const arrowMaterial = new THREE.MeshStandardMaterial({ color: dark ? 0xc9c9be : 0xf0eee4, roughness: 0.78, side: THREE.DoubleSide })
+  const turningArrows: THREE.Mesh[] = []
+  for (const centerX of [-72, 0, 72]) {
+    for (const [x, z, rotationY] of [
+      [centerX - 18, -5.4, -Math.PI / 2],
+      [centerX + 18, 5.4, Math.PI / 2],
+      [centerX - 5.4, -27, 0],
+      [centerX + 5.4, 27, Math.PI],
+    ] as Array<[number, number, number]>) {
+      const arrow = new THREE.Mesh(arrowGeometry, arrowMaterial)
+      arrow.position.set(x, 0.035, z)
+      arrow.rotation.y = rotationY
+      turningArrows.push(arrow)
+    }
+  }
+  scene.add(...turningArrows)
 
   // A small set of grounded route lights makes vehicle movement legible without turning the road into a neon grid.
   const laneGlowMaterial = new THREE.MeshBasicMaterial({
@@ -335,6 +402,44 @@ function addRoad(scene: THREE.Scene, dark: boolean, asphalt: THREE.CanvasTexture
     scene.add(laneGlow)
   }
   return groundTexture
+}
+
+function addLandingStreetFurniture(scene: THREE.Scene, dark: boolean) {
+  const concrete = new THREE.MeshStandardMaterial({ color: dark ? 0x777f79 : 0xaeb8b1, roughness: 0.92 })
+  const metal = new THREE.MeshStandardMaterial({ color: dark ? 0x495354 : 0x65716f, metalness: 0.72, roughness: 0.38 })
+  const glass = new THREE.MeshPhysicalMaterial({ color: dark ? 0x73979a : 0x88aeb2, roughness: 0.22, metalness: 0.12, transparent: true, opacity: 0.42 })
+  const whitePaint = new THREE.MeshStandardMaterial({ color: 0xe4e3d9, roughness: 0.82 })
+  const signRed = new THREE.MeshStandardMaterial({ color: 0xb84b43, roughness: 0.72 })
+  const addBox = (name: string, size: [number, number, number], position: [number, number, number], material: THREE.Material) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material)
+    mesh.name = name
+    mesh.position.set(...position)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    scene.add(mesh)
+    return mesh
+  }
+
+  // A compact bus shelter and platform make the road edges read as pedestrian space.
+  addBox('landing-bus-stop-platform', [12, 0.14, 5], [-39, 0.02, 18], concrete)
+  addBox('landing-bus-stop-roof', [11, 0.28, 3.6], [-39, 3.4, 18.2], metal)
+  for (const x of [-44, -34]) addBox('landing-bus-stop-post', [0.16, 3.25, 0.16], [x, 1.65, 18.2], metal)
+  addBox('landing-bus-stop-glass', [8.8, 2.25, 0.08], [-39, 1.95, 19.8], glass)
+  addBox('landing-bus-stop-bench', [4.2, 0.18, 0.48], [-39, 0.68, 18.9], metal)
+  for (const x of [-40.6, -37.4]) addBox('landing-bus-stop-bench-leg', [0.12, 0.65, 0.12], [x, 0.34, 18.9], metal)
+  addBox('landing-bus-stop-sign', [0.95, 1.25, 0.12], [-45.2, 4.1, 15.6], signRed)
+
+  // A marked curbside parking pocket uses muted concrete and paint, with vehicles added from the shared model cache.
+  addBox('landing-parking-pad', [36, 0.12, 14], [41, -0.015, 23], concrete)
+  addBox('landing-parking-drive', [7, 0.09, 9], [28, 0.015, 16.7], concrete)
+  for (const x of [25, 33, 41, 49, 57]) addBox('landing-parking-bay-line', [0.12, 0.035, 9], [x, 0.06, 23], whitePaint)
+  addBox('landing-parking-back-line', [34, 0.035, 0.12], [41, 0.06, 28], whitePaint)
+
+  // Short guard rails protect the outer intersection sidewalk without crossing the ambulance path.
+  for (const x of [92, 102]) {
+    addBox('landing-road-barrier-rail', [0.16, 0.8, 6.5], [x, 0.48, -16.5], signRed)
+    for (const z of [-19, -16, -13]) addBox('landing-road-barrier-post', [0.25, 1.05, 0.25], [x, 0.5, z], metal)
+  }
 }
 
 function addCity(scene: THREE.Scene, dark: boolean) {
@@ -373,7 +478,7 @@ function addCity(scene: THREE.Scene, dark: boolean) {
   let roofIndex = 0
 
   const wallColorsDark = [0x4b5552, 0x59605a, 0x42514f, 0x665d51, 0x394a50, 0x73685a]
-  const wallColorsDay = [0xb8aa92, 0xc0b6a3, 0xa6aca5, 0xb38f73, 0x899b9c, 0xc2c2b6]
+  const wallColorsDay = [0xa8aaa1, 0xc1b9a8, 0x9aa7a4, 0xa98770, 0x879b98, 0xbebbad]
   const trimColorsDark = [0x303c3b, 0x394441, 0x45504a]
   const trimColorsDay = [0x817d70, 0x9a9687, 0x6d807d]
 
@@ -448,9 +553,14 @@ function addCity(scene: THREE.Scene, dark: boolean) {
 
   const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.25, 0.34, 4.2, 7), createMaterial(dark ? 0x4a4439 : 0x705e4b, 0.9), 32)
   const canopyMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 })
-  const canopies = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), canopyMaterial, 32)
+  const canopies = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), canopyMaterial, 32)
   let treeIndex = 0
-  for (const [x, z] of [[-25, -26], [25, -26], [-26, 26], [26, 26], [-38, -65], [39, 63], [-65, 39], [64, -42], [-85, 20], [84, -22], [-19, 80], [20, -82]]) {
+  const treePositions: Array<[number, number]> = [
+    [-25, -26], [25, -26], [-26, 26], [26, 26], [-38, -65], [39, 63], [-65, 39], [64, -42], [-85, 20], [84, -22], [-19, 80], [20, -82],
+    [-48, -43], [-48, 43], [48, -43], [48, 43], [-34, -48], [34, -48], [-34, 48], [34, 48],
+    [-96, -42], [-96, 43], [96, 42], [96, -43], [-43, 96], [42, 96], [43, -96], [-42, -96],
+  ]
+  for (const [x, z] of treePositions) {
     const scale = 2.2 + random() * 1.6
     setInstance(trunk, treeIndex, new THREE.Vector3(x, 2.05, z), new THREE.Vector3(1, 1, 1))
     setInstance(canopies, treeIndex, new THREE.Vector3(x, 5.4 + scale * 0.34, z), new THREE.Vector3(scale * 1.1, scale * 1.28, scale), undefined, new THREE.Color(dark ? [0x526454, 0x465d50, 0x596752][treeIndex % 3] : [0x71845e, 0x88926a, 0x617b60][treeIndex % 3]))
@@ -492,6 +602,78 @@ function addStreetLighting(scene: THREE.Scene, dark: boolean) {
     light.position.copy(lamp.position).add(new THREE.Vector3(0, -0.5, 0))
     scene.add(light)
   }
+}
+
+function addSurveillanceCameras(scene: THREE.Scene, dark: boolean): CameraView {
+  const poleMaterial = new THREE.MeshStandardMaterial({ color: dark ? 0x374447 : 0x525d5a, metalness: 0.72, roughness: 0.38 })
+  const housingMaterial = new THREE.MeshPhysicalMaterial({ color: dark ? 0x202c30 : 0x384448, metalness: 0.38, roughness: 0.42, clearcoat: 0.55 })
+  const hoodMaterial = new THREE.MeshStandardMaterial({ color: dark ? 0x151e22 : 0x293438, metalness: 0.24, roughness: 0.48 })
+  const lensMaterial = new THREE.MeshPhysicalMaterial({ color: 0x17272d, emissive: 0x07151a, roughness: 0.12, metalness: 0.22, clearcoat: 1, clearcoatRoughness: 0.08 })
+  const statusMaterial = new THREE.MeshBasicMaterial({ color: 0x62eac1, toneMapped: false })
+  const poleGeometry = new THREE.CylinderGeometry(0.12, 0.2, 7.4, 12)
+  const poleFootGeometry = new THREE.CylinderGeometry(0.35, 0.42, 0.24, 16)
+  const armGeometry = new THREE.BoxGeometry(0.78, 0.09, 0.1)
+  const mountGeometry = new THREE.BoxGeometry(0.16, 0.48, 0.34)
+  const housingGeometry = new THREE.BoxGeometry(0.94, 0.3, 0.42)
+  const hoodGeometry = new THREE.BoxGeometry(0.98, 0.08, 0.48)
+  const lensGeometry = new THREE.CylinderGeometry(0.12, 0.14, 0.1, 20)
+  const statusGeometry = new THREE.SphereGeometry(0.035, 8, 6)
+  const rigs = [
+    { name: 'CAMERA 07', x: -29, z: 18, targetX: 0, targetZ: 0, mountY: 7.4, freePole: true },
+    { name: 'CAMERA 08', x: 11.5, z: 0, targetX: -12, targetZ: -12, mountY: 8.65, freePole: false },
+    { name: 'CAMERA 09', x: -65.33, z: 0, targetX: -72, targetZ: 2, mountY: 5.05, freePole: false },
+    { name: 'CAMERA 10', x: 78.67, z: 0, targetX: 72, targetZ: -2, mountY: 5.05, freePole: false },
+  ]
+  let cameraSeven: CameraView | undefined
+
+  for (const specification of rigs) {
+    const direction = new THREE.Vector3(specification.targetX - specification.x, 0, specification.targetZ - specification.z).normalize()
+    const yaw = Math.atan2(direction.x, direction.z)
+    const rig = new THREE.Group()
+    rig.name = 'roadside-surveillance-' + specification.name.toLowerCase().replaceAll(' ', '-')
+    rig.position.set(specification.x, 0, specification.z)
+    rig.rotation.y = yaw
+
+    if (specification.freePole) {
+      const pole = new THREE.Mesh(poleGeometry, poleMaterial)
+      pole.position.y = 3.7
+      pole.castShadow = true
+      pole.receiveShadow = true
+      const foot = new THREE.Mesh(poleFootGeometry, poleMaterial)
+      foot.position.y = 0.12
+      foot.castShadow = true
+      rig.add(pole, foot)
+    }
+
+    const arm = new THREE.Mesh(armGeometry, poleMaterial)
+    arm.position.set(0.37, specification.mountY - 0.07, 0)
+    arm.castShadow = true
+    const mount = new THREE.Mesh(mountGeometry, poleMaterial)
+    mount.position.set(0.68, specification.mountY + 0.08, 0)
+    const housing = new THREE.Mesh(housingGeometry, housingMaterial)
+    housing.position.set(0.82, specification.mountY + 0.2, 0)
+    housing.castShadow = true
+    const hood = new THREE.Mesh(hoodGeometry, hoodMaterial)
+    hood.position.set(0.82, specification.mountY + 0.34, 0.035)
+    hood.castShadow = true
+    const lens = new THREE.Mesh(lensGeometry, lensMaterial)
+    lens.rotation.x = Math.PI / 2
+    lens.position.set(0.82, specification.mountY + 0.2, 0.245)
+    const status = new THREE.Mesh(statusGeometry, statusMaterial)
+    status.position.set(1.18, specification.mountY + 0.2, 0.225)
+    rig.add(arm, mount, housing, hood, lens, status)
+    scene.add(rig)
+
+    if (specification.name === 'CAMERA 07') {
+      const offset = new THREE.Vector3(0.82, specification.mountY + 0.2, 0.3).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
+      cameraSeven = {
+        lensPosition: new THREE.Vector3(specification.x, 0, specification.z).add(offset),
+        direction,
+      }
+    }
+  }
+
+  return cameraSeven ?? { lensPosition: new THREE.Vector3(-28, 7.6, 18), direction: new THREE.Vector3(1, 0, -0.62).normalize() }
 }
 
 function createVehicle(
@@ -548,6 +730,28 @@ function createVehicle(
   return group
 }
 
+function addLandingParkedVehicles(
+  scene: THREE.Scene,
+  geometryCache: Map<string, THREE.BufferGeometry>,
+  materialCache: Map<string, THREE.Material>,
+  shadowTexture: THREE.Texture,
+) {
+  const parkedVehicles: Array<{ type: VehicleType; paint: number; x: number }> = [
+    { type: 'car', paint: 0x526d7d, x: 29 },
+    { type: 'motorcycle', paint: 0x9e493a, x: 37 },
+    { type: 'suv', paint: 0xc7c7bd, x: 45 },
+    { type: 'car', paint: 0x3e5148, x: 53 },
+  ]
+  for (const vehicle of parkedVehicles) {
+    const model = createVehicle(vehicle.type, vehicle.paint, geometryCache, materialCache, shadowTexture)
+    model.position.set(vehicle.x, 0.035, 23)
+    model.rotation.y = Math.PI / 2
+    model.scale.setScalar(vehicle.type === 'motorcycle' ? 0.95 : 0.88)
+    model.name = 'landing-static-parked-' + vehicle.type
+    scene.add(model)
+  }
+}
+
 function route(points: Array<[number, number, number]>) {
   return new THREE.CatmullRomCurve3(points.map((point) => new THREE.Vector3(point[0], point[1], point[2])), false, 'centripetal', 0.25)
 }
@@ -558,7 +762,7 @@ function createRoutes() {
   return {
     east: route([[-132, 0, -5.4], [-55, 0, -5.4], [-19, 0, -5.4], [18, 0, -5.4], [132, 0, -5.4]]),
     eastOuter: route([[-132, 0, -8.5], [-55, 0, -8.5], [-19, 0, -8.5], [18, 0, -8.5], [132, 0, -8.5]]),
-    eastEmergency: route([[-132, 0, -2.2], [-55, 0, -2.2], [-19, 0, -2.2], [18, 0, -2.2], [132, 0, -2.2]]),
+    eastEmergency: route([[-132, 0, -2.2], [-92, 0, -2.2], [-72, 0, -2.2], [-20, 0, -2.2], [0, 0, -2.2], [20, 0, -2.2], [72, 0, -2.2], [108, 0, -2.2], [132, 0, -2.2]]),
     west: route([[132, 0, 5.4], [55, 0, 5.4], [19, 0, 5.4], [-18, 0, 5.4], [-132, 0, 5.4]]),
     westOuter: route([[132, 0, 8.5], [55, 0, 8.5], [19, 0, 8.5], [-18, 0, 8.5], [-132, 0, 8.5]]),
     north: route([[5.4, 0, -132], [5.4, 0, -55], [5.4, 0, -19], [5.4, 0, 18], [5.4, 0, 132]]),
@@ -586,32 +790,36 @@ function makeSignalSpillTexture() {
   return texture
 }
 
-function addTrafficSignal(scene: THREE.Scene, dark: boolean): {
-  update: (progress: number, deltaSeconds: number) => SignalState
+function addTrafficSignal(scene: THREE.Scene, dark: boolean, offsetX = 0, scale = 1): {
+  update: (progress: number, deltaSeconds: number, forcedState?: SignalState) => SignalState
   dispose: () => void
 } {
+  const signalGroup = new THREE.Group()
+  signalGroup.position.x = offsetX
+  signalGroup.scale.setScalar(scale)
+  scene.add(signalGroup)
   const poleMaterial = new THREE.MeshPhysicalMaterial({ color: dark ? 0x4d585b : 0x384746, roughness: 0.34, metalness: 0.8, clearcoat: 0.3 })
   const housingMaterial = new THREE.MeshPhysicalMaterial({ color: dark ? 0x101719 : 0x172122, roughness: 0.44, metalness: 0.62, clearcoat: 0.2 })
   const trimMaterial = new THREE.MeshStandardMaterial({ color: dark ? 0x354044 : 0x61706d, roughness: 0.32, metalness: 0.78 })
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.31, 21, 20), poleMaterial)
-  pole.position.set(11.5, 10.5, 0)
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.31, 10, 20), poleMaterial)
+  pole.position.set(11.5, 5, 0)
   pole.castShadow = true
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 1.02, 0.44, 24), poleMaterial)
   base.position.set(11.5, 0.22, 0)
   const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.19, 5, 16), poleMaterial)
   arm.rotation.z = Math.PI / 2
-  arm.position.set(10.2, 19.3, 0)
+  arm.position.set(10.2, 9.3, 0)
   arm.castShadow = true
   const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.38, 1.6, 0.34), trimMaterial)
-  bracket.position.set(10.2, 18.2, 0)
-  scene.add(pole, base, arm, bracket)
+  bracket.position.set(10.2, 8.2, 0)
+  signalGroup.add(pole, base, arm, bracket)
 
   const states: SignalState[] = ['red', 'amber', 'green']
   const colors: Record<SignalState, number> = { red: 0xff243b, amber: 0xffb020, green: 0x20f28a }
   // The landing hero intentionally has one pole, one arm, and one three-lens housing.
   const head = new THREE.Group()
-  head.position.set(8.9, 17.4, 0.2)
-  scene.add(head)
+  head.position.set(8.9, 7.4, 0.2)
+  signalGroup.add(head)
   const shell = new THREE.Mesh(new THREE.BoxGeometry(1.48, 4.72, 1.22), housingMaterial)
   shell.castShadow = true
   head.add(shell)
@@ -673,10 +881,10 @@ function addTrafficSignal(scene: THREE.Scene, dark: boolean): {
   spill.rotation.x = -Math.PI / 2
   spill.position.set(8.9, 0.014, 0)
   spill.renderOrder = 2
-  scene.add(spill)
+  signalGroup.add(spill)
 
   const weightsFor = (progress: number): Record<SignalState, number> => {
-    if (progress >= 0.77) return { red: 1, amber: 0, green: 0 }
+    if (progress >= 0.66) return { red: 0, amber: 0, green: 1 }
     const ramp = (value: number, from: number, to: number) => THREE.MathUtils.clamp((value - from) / (to - from), 0, 1)
     const red = progress < 0.41 ? 1 : progress < 0.44 ? 1 - ramp(progress, 0.41, 0.44) : 0
     const amber = progress < 0.445 ? 0 : progress < 0.48 ? ramp(progress, 0.445, 0.48) : progress < 0.51 ? 1 : progress < 0.54 ? 1 - ramp(progress, 0.51, 0.54) : 0
@@ -684,8 +892,10 @@ function addTrafficSignal(scene: THREE.Scene, dark: boolean): {
     return { red, amber, green }
   }
   return {
-    update(progress: number, deltaSeconds: number) {
-      const weights = weightsFor(progress)
+    update(progress: number, deltaSeconds: number, forcedState?: SignalState) {
+      const weights = forcedState
+        ? { red: forcedState === 'red' ? 1 : 0, amber: forcedState === 'amber' ? 1 : 0, green: forcedState === 'green' ? 1 : 0 }
+        : weightsFor(progress)
       for (const item of lenses) {
         const weight = weights[item.state]
         const material = item.mesh.material as THREE.MeshPhysicalMaterial
@@ -703,7 +913,7 @@ function addTrafficSignal(scene: THREE.Scene, dark: boolean): {
         // The local fill stays restrained so an active lamp does not make adjacent lenses look switched on.
       }
       const strongest = (Object.entries(weights) as Array<[SignalState, number]>).sort((a, b) => b[1] - a[1])[0]
-      const activeState: SignalState = progress >= 0.77 ? 'red' : progress < 0.445 ? 'red' : progress < 0.54 ? 'amber' : 'green'
+      const activeState: SignalState = forcedState ?? (progress >= 0.66 ? 'green' : progress < 0.445 ? 'red' : progress < 0.54 ? 'amber' : 'green')
       spillMaterial.color.setHex(colors[activeState])
       spillMaterial.opacity = THREE.MathUtils.damp(spillMaterial.opacity, 0.01 + weights[activeState] * 0.16, 8, deltaSeconds)
       return strongest[1] > 0.05 ? strongest[0] : activeState
@@ -731,30 +941,47 @@ function createShadowTexture() {
   return texture
 }
 
-function createVehicleLabel(id: number, type: VehicleType) {
+function createVehicleLabel(id: number, type: VehicleType, details?: { confidence: string; speed: number }) {
   const canvas = document.createElement('canvas')
-  canvas.width = 384
-  canvas.height = 96
+  canvas.width = 440
+  canvas.height = 120
   const context = canvas.getContext('2d')
   if (!context) return undefined
   context.fillStyle = 'rgba(5, 17, 22, .86)'
   context.beginPath()
-  context.roundRect(3, 3, 378, 90, 22)
+  context.roundRect(3, 3, 434, 114, 20)
   context.fill()
-  context.strokeStyle = 'rgba(79, 238, 192, .78)'
-  context.lineWidth = 4
+  context.strokeStyle = details ? 'rgba(79, 238, 192, .86)' : 'rgba(79, 238, 192, .78)'
+  context.lineWidth = 3
   context.stroke()
   context.fillStyle = '#5ff0c6'
-  context.font = '700 38px Inter, Segoe UI, sans-serif'
+  context.font = '700 34px Inter, Segoe UI, sans-serif'
   context.textBaseline = 'middle'
-  context.fillText(`${type.toUpperCase()}  #${id}`, 24, 50)
+  context.fillText(`${type.toUpperCase()} · ID ${id}`, 20, details ? 38 : 60)
+  if (details) {
+    context.fillStyle = '#d6e5e3'
+    context.font = '600 22px Inter, Segoe UI, sans-serif'
+    context.fillText(`${details.confidence} · ${details.speed} KM/H · TRACKING`, 20, 82)
+  }
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, toneMapped: false }))
-  label.scale.set(4.8, 1.2, 1)
-  label.position.set(-4.8, 3.2, 0)
+  label.scale.set(details ? 5.5 : 4.8, details ? 1.5 : 1.2, 1)
+  label.position.set(0, details ? 3.7 : 3.2, 0)
   label.renderOrder = 5
   return label
+}
+
+function createDetectionBox(type: VehicleType, color: number) {
+  const width = type === 'bus' ? 2.8 : 2.25
+  const height = type === 'bus' ? 3.4 : 2.15
+  const length = type === 'bus' ? 12.8 : type === 'suv' ? 6.5 : 6
+  const geometry = new THREE.EdgesGeometry(new THREE.BoxGeometry(width, height, length))
+  const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0, depthTest: false, toneMapped: false })
+  const box = new THREE.LineSegments(geometry, material)
+  box.position.y = height / 2 + 0.14
+  box.renderOrder = 4
+  return box
 }
 
 function createVehicleSpecs(): VehicleSpec[] {
@@ -773,7 +1000,7 @@ function createVehicleSpecs(): VehicleSpec[] {
     { id: 31, type: 'bus', paint: 0x927c58, curve: routes.east, progress: 0.443, speed: 11, stop: 0.455, axis: 'east-west', revealAt: 0.12 },
     { id: 32, type: 'motorcycle', paint: 0x3c7e77, curve: routes.west, progress: 0.39, speed: 18, stop: 0.455, axis: 'east-west', revealAt: 0.16 },
     { id: 33, type: 'truck', paint: 0x7c8583, curve: routes.south, progress: 0.39, speed: 12, stop: 0.455, axis: 'north-south', revealAt: 0.21 },
-    { id: 44, type: 'ambulance', paint: 0xf0eee4, curve: routes.eastEmergency, progress: 0.19, speed: 21, stop: 0.98, axis: 'east-west', revealAt: 0.73, emergency: true },
+    { id: 44, type: 'ambulance', paint: 0xf0eee4, curve: routes.eastEmergency, progress: 0.13, speed: 21, stop: 0.995, axis: 'east-west', revealAt: 0.667, emergency: true },
   ]
 }
 
@@ -781,7 +1008,7 @@ const VEHICLE_LENGTH_METERS: Record<VehicleType, number> = {
   car: 4.7, suv: 4.9, bus: 12.0, truck: 9.5, motorcycle: 2.4, auto_rickshaw: 2.8, ambulance: 5.5, police: 4.7,
 }
 
-export function HeroCityScene({ progress }: HeroCitySceneProps) {
+export function HeroCityScene({ progress, cameraShot }: HeroCitySceneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [rendererStatus, setRendererStatus] = useState<'ready' | 'recovering' | 'unavailable'>('ready')
   const { theme } = useTraffic()
@@ -801,17 +1028,17 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
     const dark = theme === 'dark'
     const scene = new THREE.Scene()
     const camera = new THREE.PerspectiveCamera(43, 1, 0.1, 900)
-    scene.fog = new THREE.FogExp2(dark ? 0x26333a : 0xdccbb5, dark ? 0.0032 : 0.0027)
+    scene.fog = new THREE.FogExp2(dark ? 0x26333a : 0xcbd6d2, dark ? 0.0032 : 0.0018)
     addSky(scene, dark)
     const environment = makeEnvironment(dark)
     if (environment) {
       scene.environment = environment
-      scene.environmentIntensity = dark ? 0.48 : 0.62
+      scene.environmentIntensity = dark ? 0.48 : 0.4
     }
 
-    const hemisphere = new THREE.HemisphereLight(dark ? 0xc6d8e0 : 0xeaf6ff, dark ? 0x50473e : 0x756c5c, dark ? 1.0 : 1.45)
+    const hemisphere = new THREE.HemisphereLight(dark ? 0xc6d8e0 : 0xeaf6ff, dark ? 0x50473e : 0x756c5c, dark ? 1.0 : 0.95)
     scene.add(hemisphere)
-    const sunlight = new THREE.DirectionalLight(dark ? 0xffc18a : 0xffe0ae, dark ? 3.25 : 3.7)
+    const sunlight = new THREE.DirectionalLight(dark ? 0xffc18a : 0xffefd8, dark ? 3.25 : 2.25)
     sunlight.position.set(-48, 74, 24)
     sunlight.castShadow = true
     sunlight.shadow.mapSize.set(1024, 1024)
@@ -833,7 +1060,7 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight)
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = dark ? 1.1 : 1.02
+    renderer.toneMappingExposure = dark ? 1.1 : 0.96
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFSoftShadowMap
     container.replaceChildren(renderer.domElement)
@@ -844,18 +1071,27 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
     const shadowTexture = createShadowTexture()
     const groundTexture = addRoad(scene, dark, asphalt)
     addCity(scene, dark)
+    addLandingStreetFurniture(scene, dark)
     addStreetLighting(scene, dark)
     const signal = addTrafficSignal(scene, dark)
 
     const geometryCache = new Map<string, THREE.BufferGeometry>()
     const materialCache = new Map<string, THREE.Material>()
+    addLandingParkedVehicles(scene, geometryCache, materialCache, shadowTexture)
     const vehicleSpecs = createVehicleSpecs()
     const vehicles: MovingVehicle[] = vehicleSpecs.map((specification) => {
       const root = createVehicle(specification.type, specification.paint, geometryCache, materialCache, shadowTexture)
       root.scale.setScalar(specification.type === 'bus' || specification.type === 'truck' ? 0.94 : specification.type === 'motorcycle' ? 1.1 : 1.02)
       root.visible = specification.revealAt <= 0
-      const label = [21, 22, 23, 27, 44].includes(specification.id) ? createVehicleLabel(specification.id, specification.type) : undefined
+      const trackingDetails = TRACKING_STORY_LABELS.get(specification.id)
+      const label = trackingDetails
+        ? createVehicleLabel(trackingDetails.id, specification.type, trackingDetails)
+        : specification.emergency ? createVehicleLabel(specification.id, specification.type) : undefined
+      const detectionBox = trackingDetails
+        ? createDetectionBox(specification.type, specification.anomaly ? 0xffb248 : 0x57ecc2)
+        : undefined
       if (label) root.add(label)
+      if (detectionBox) root.add(detectionBox)
       let anomalyRing: THREE.Mesh | undefined
       if (specification.anomaly) {
         anomalyRing = new THREE.Mesh(
@@ -894,6 +1130,7 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
         emergencyDispatched: false,
         arrived: false,
         label,
+        detectionBox,
         anomalyRing,
         sirenLights,
       }
@@ -947,6 +1184,25 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
 
     // The corridor draws forward with the ambulance, then lights the three linked crossings in sequence.
     const emergencyRoute = vehicles.find((vehicle) => vehicle.emergency)?.route ?? createRoutes().east
+    const corridorCrossings = [-72, 0, 72].map((x) => {
+      let bestProgress = 0
+      let bestDistance = Number.POSITIVE_INFINITY
+      for (let index = 0; index <= 128; index += 1) {
+        const progressAtSample = index / 128
+        const point = emergencyRoute.getPointAt(progressAtSample)
+        const distance = Math.hypot(point.x - x, point.z + 2.2)
+        if (distance < bestDistance) {
+          bestDistance = distance
+          bestProgress = progressAtSample
+        }
+      }
+      return bestProgress
+    })
+    const corridorSignals = [-72, 72].map((x, index) => ({
+      signal: addTrafficSignal(scene, dark, x, 0.58),
+      crossingProgress: corridorCrossings[index === 0 ? 0 : 2],
+    }))
+    const surveillanceCamera = addSurveillanceCameras(scene, dark)
     const corridorPoints = Array.from({ length: 65 }, (_, index) => {
       const point = emergencyRoute.getPointAt(index / 64)
       return new THREE.Vector3(point.x, 0.12, point.z)
@@ -995,35 +1251,30 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
     scene.add(particleMesh)
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
-    // The first four points stay inside the open road corridor; the camera rises above the roofline before widening over city blocks.
-    const desktopCameraStops = [
-      { at: 0, position: new THREE.Vector3(3, 20, 22), target: new THREE.Vector3(5.5, 15, 0), fov: 39 },
-      { at: 0.15, position: new THREE.Vector3(12, 19, 20), target: new THREE.Vector3(5.5, 14, 0), fov: 39 },
-      { at: 0.3, position: new THREE.Vector3(17, 21, 18), target: new THREE.Vector3(4, 13, 0), fov: 39 },
-      { at: 0.45, position: new THREE.Vector3(21, 23, 16), target: new THREE.Vector3(3, 12, 0), fov: 40 },
-      { at: 0.6, position: new THREE.Vector3(10, 31, 40), target: new THREE.Vector3(0, 10, 0), fov: 41 },
-      { at: 0.73, position: new THREE.Vector3(8, 44, 46), target: new THREE.Vector3(0, 0, 0), fov: 43 },
-      { at: 0.84, position: new THREE.Vector3(16, 67, 65), target: new THREE.Vector3(0, 0, 0), fov: 45 },
-      { at: 0.93, position: new THREE.Vector3(60, 94, 105), target: new THREE.Vector3(42, 14, 42), fov: 47 },
-      { at: 1, position: new THREE.Vector3(72, 112, 128), target: new THREE.Vector3(42, 18, 42), fov: 49 },
+    const desktopCameraShots: CameraShot[] = [
+      { id: 'CITY_AERIAL', position: new THREE.Vector3(150, 126, 178), target: new THREE.Vector3(0, 0, 0), fov: 48 },
+      { id: 'INTERSECTION', position: new THREE.Vector3(55, 40, 58), target: new THREE.Vector3(0, 3, 0), fov: 46 },
+      { id: 'CCTV_APPROACH', position: new THREE.Vector3(-16, 10, 23), target: new THREE.Vector3(-28, 7.6, 18), fov: 47 },
+      { id: 'CAMERA_VISION', position: new THREE.Vector3(-28, 7.6, 18), target: new THREE.Vector3(4, 0, -10), fov: 58 },
+      { id: 'AI_TRACKING', position: new THREE.Vector3(-16, 8, 25), target: new THREE.Vector3(4, 1.5, 0), fov: 50 },
+      { id: 'NETWORK_OVERVIEW', position: new THREE.Vector3(10, 112, 140), target: new THREE.Vector3(0, 0, 0), fov: 48 },
+      { id: 'SIGNAL_CLOSEUP', position: new THREE.Vector3(27, 13, 22), target: new THREE.Vector3(8.9, 7.2, 0.2), fov: 44 },
+      { id: 'EMERGENCY', position: new THREE.Vector3(-40, 34, 44), target: new THREE.Vector3(-5, 1, 0), fov: 47 },
+      { id: 'AMBULANCE_FOLLOW', position: new THREE.Vector3(-30, 8, 8), target: new THREE.Vector3(-12, 2, -2), fov: 49 },
+      { id: 'FINAL_PULLBACK', position: new THREE.Vector3(248, 192, 262), target: new THREE.Vector3(18, 0, 12), fov: 48 },
     ]
-    const mobileCameraStops = [
-      { at: 0, position: new THREE.Vector3(8, 19, 23), target: new THREE.Vector3(7, 13, 0), fov: 43 },
-      { at: 0.3, position: new THREE.Vector3(18, 21, 20), target: new THREE.Vector3(7, 12, 0), fov: 44 },
-      { at: 0.45, position: new THREE.Vector3(23, 24, 17), target: new THREE.Vector3(6, 12, 0), fov: 45 },
-      { at: 0.6, position: new THREE.Vector3(13, 37, 44), target: new THREE.Vector3(5, 10, 0), fov: 48 },
-      { at: 0.73, position: new THREE.Vector3(12, 48, 50), target: new THREE.Vector3(3, 0, 0), fov: 49 },
-      { at: 0.84, position: new THREE.Vector3(14, 70, 65), target: new THREE.Vector3(0, 0, 0), fov: 51 },
-      { at: 0.93, position: new THREE.Vector3(60, 96, 107), target: new THREE.Vector3(42, 14, 42), fov: 51 },
-      { at: 1, position: new THREE.Vector3(72, 114, 130), target: new THREE.Vector3(42, 18, 42), fov: 52 },
-    ]
-    const smooth = (amount: number) => amount * amount * (3 - 2 * amount)
-    const currentPosition = desktopCameraStops[0].position.clone()
-    const currentTarget = desktopCameraStops[0].target.clone()
+    const mobileCameraShots = desktopCameraShots.map((shot) => ({
+      ...shot,
+      position: shot.target.clone().addScaledVector(shot.position.clone().sub(shot.target), 1.16),
+      target: shot.target.clone(),
+      fov: Math.min(58, shot.fov + 5),
+    }))
+    const currentPosition = desktopCameraShots[0].position.clone()
+    const currentTarget = desktopCameraShots[0].target.clone()
     const desiredPosition = currentPosition.clone()
     const desiredTarget = currentTarget.clone()
     camera.position.copy(currentPosition)
-    camera.fov = desktopCameraStops[0].fov
+    camera.fov = desktopCameraShots[0].fov
     camera.lookAt(currentTarget)
     camera.updateProjectionMatrix()
     let lastTime = 0
@@ -1032,6 +1283,7 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
     const resize = () => {
       const width = container.clientWidth || window.innerWidth
       const height = container.clientHeight || window.innerHeight
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, width < 720 ? 1.05 : 1.35))
       renderer.setSize(width, height)
       camera.aspect = width / Math.max(1, height)
       camera.updateProjectionMatrix()
@@ -1043,16 +1295,39 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
       const scrollProgress = Math.max(0, Math.min(1, progress.current ?? 0))
       elapsed += reducedMotion.matches ? 0 : dt
 
-      const cameraProgress = scrollProgress
-      const cameraStops = camera.aspect < 0.82 ? mobileCameraStops : desktopCameraStops
-      const stopIndex = Math.max(0, cameraStops.findIndex((stop, index) => index < cameraStops.length - 1 && cameraProgress >= stop.at && cameraProgress <= cameraStops[index + 1].at))
-      const start = cameraStops[stopIndex]
-      const end = cameraStops[Math.min(stopIndex + 1, cameraStops.length - 1)]
-      const amount = end.at > start.at ? smooth((cameraProgress - start.at) / (end.at - start.at)) : 0
+      const cameraShots = camera.aspect < 0.82 ? mobileCameraShots : desktopCameraShots
+      const shotIndex = Math.max(0, Math.min(cameraShots.length - 1, cameraShot.current ?? 0))
+      const shot = cameraShots[shotIndex]
       const previousFov = camera.fov
-      desiredPosition.lerpVectors(start.position, end.position, amount)
-      desiredTarget.lerpVectors(start.target, end.target, amount)
-      const desiredFov = THREE.MathUtils.lerp(start.fov, end.fov, amount)
+      desiredPosition.copy(shot.position)
+      desiredTarget.copy(shot.target)
+      let desiredFov = shot.fov
+
+      if (shot.id === 'AI_TRACKING') {
+        const tracked = vehicles.find((vehicle) => vehicle.anomaly) ?? vehicles.find((vehicle) => vehicle.vehicleId === 21)
+        if (tracked) {
+          const focus = tracked.root.position
+          // Lift above the mid-rise blocks so the tracked car and its queue stay
+          // in view instead of letting a foreground roof hide the camera feed.
+          desiredPosition.set(focus.x - 8, focus.y + 92, focus.z + 12)
+          desiredTarget.set(focus.x, focus.y + 1.3, focus.z)
+        }
+      } else if (shot.id === 'CCTV_APPROACH') {
+        desiredTarget.copy(surveillanceCamera.lensPosition).add(new THREE.Vector3(0, 0.08, 0))
+        desiredPosition.copy(surveillanceCamera.lensPosition).addScaledVector(surveillanceCamera.direction, 4.3).add(new THREE.Vector3(0, 0.55, 0))
+      } else if (shot.id === 'CAMERA_VISION') {
+        desiredPosition.copy(surveillanceCamera.lensPosition).addScaledVector(surveillanceCamera.direction, 0.08)
+        desiredTarget.copy(surveillanceCamera.lensPosition).addScaledVector(surveillanceCamera.direction, 42).add(new THREE.Vector3(0, -11, 0))
+      } else if (shot.id === 'AMBULANCE_FOLLOW') {
+        const emergencyVehicle = vehicles.find((vehicle) => vehicle.emergency)
+        if (emergencyVehicle) {
+          const tangent = emergencyVehicle.route.getTangentAt(THREE.MathUtils.clamp(emergencyVehicle.progress, 0, 1)).normalize()
+          const position = emergencyVehicle.root.position
+          const side = new THREE.Vector3(-tangent.z, 0, tangent.x)
+          desiredPosition.copy(position).addScaledVector(tangent, -20).addScaledVector(side, 6).add(new THREE.Vector3(0, 6.5, 0))
+          desiredTarget.copy(position).addScaledVector(tangent, 13).add(new THREE.Vector3(0, 1.5, 0))
+        }
+      }
       if (reducedMotion.matches) {
         camera.position.copy(desiredPosition)
         currentTarget.copy(desiredTarget)
@@ -1069,10 +1344,16 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
       }
 
       const primary = signal.update(scrollProgress, dt)
+      const emergencyVehicle = vehicles.find((vehicle) => vehicle.emergency)
+      corridorSignals.forEach(({ signal: corridorSignal, crossingProgress }) => {
+        const corridorReady = scrollProgress >= 0.667
+        const ambulanceNear = emergencyVehicle && emergencyVehicle.progress >= crossingProgress - 0.14
+        corridorSignal.update(scrollProgress, dt, corridorReady && ambulanceNear ? 'green' : primary)
+      })
       // Keep the crossing protected by separate north/south and east/west phases.
       // The emergency chapter transfers green to the ambulance approach.
       const phaseFor = (axis: Axis): SignalState => {
-        if (scrollProgress >= 0.77) return axis === 'east-west' ? 'green' : 'red'
+        if (scrollProgress >= 0.667) return axis === 'east-west' ? 'green' : 'red'
         if (axis === 'north-south') return primary
         return primary === 'red' ? 'green' : 'red'
       }
@@ -1091,7 +1372,13 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
 
         const length = vehicle.route.getLength()
         if (vehicle.emergency && scrollProgress >= vehicle.revealAt) vehicle.emergencyDispatched = true
-        if (!vehicle.arrived && (!vehicle.emergency || vehicle.emergencyDispatched)) {
+        if (vehicle.emergency && vehicle.emergencyDispatched) {
+          const responseProgress = THREE.MathUtils.clamp((scrollProgress - 0.667) / 0.223, 0, 1)
+          vehicle.progress = THREE.MathUtils.lerp(0.13, 0.995, THREE.MathUtils.smoothstep(responseProgress, 0, 1))
+          vehicle.arrived = responseProgress >= 1
+          vehicle.velocity = vehicle.arrived ? 0 : vehicle.cruiseSpeed
+        }
+        if (!vehicle.arrived && (!vehicle.emergency || vehicle.emergencyDispatched) && !vehicle.emergency) {
           const light = phaseFor(vehicle.axis)
           const hasPassedSignal = vehicle.progress > vehicle.signalStopProgress + 0.012
           let targetSpeed = vehicle.cruiseSpeed
@@ -1134,8 +1421,9 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
         if (vehicle.emergency) {
           const pulse = (Math.sin(elapsed * 13) + 1) * 0.5
           if (vehicle.sirenLights) {
-            vehicle.sirenLights[0].intensity = vehicle.emergencyDispatched && !vehicle.arrived ? 1.4 * pulse : 0
-            vehicle.sirenLights[1].intensity = vehicle.emergencyDispatched && !vehicle.arrived ? 1.4 * (1 - pulse) : 0
+            const responseVisible = vehicle.emergencyDispatched && scrollProgress < 0.91
+            vehicle.sirenLights[0].intensity = responseVisible ? 1.4 * pulse : 0
+            vehicle.sirenLights[1].intensity = responseVisible ? 1.4 * (1 - pulse) : 0
           }
         }
         const point = vehicle.route.getPointAt(vehicle.progress)
@@ -1143,22 +1431,29 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
         vehicle.root.position.set(point.x, 0.035, point.z)
         vehicle.root.rotation.y = Math.atan2(tangent.x, tangent.z)
 
+        const trackingOpacity = THREE.MathUtils.clamp((scrollProgress - 0.22) / 0.035, 0, 1)
+          * (1 - THREE.MathUtils.clamp((scrollProgress - 0.48) / 0.04, 0, 1))
         if (vehicle.label) {
-          const tagOpacity = vehicle.emergency ? 1 : vehicle.vehicleId === 27
-            ? THREE.MathUtils.clamp((scrollProgress - 0.39) / 0.035, 0, 1) * (1 - THREE.MathUtils.clamp((scrollProgress - 0.61) / 0.04, 0, 1))
-            : THREE.MathUtils.clamp((scrollProgress - 0.28) / 0.045, 0, 1) * (1 - THREE.MathUtils.clamp((scrollProgress - 0.72) / 0.04, 0, 1))
+          const tagOpacity = vehicle.emergency
+            ? THREE.MathUtils.clamp((scrollProgress - 0.667) / 0.03, 0, 1) * (1 - THREE.MathUtils.clamp((scrollProgress - 0.9) / 0.03, 0, 1))
+            : trackingOpacity
           ;(vehicle.label.material as THREE.SpriteMaterial).opacity = tagOpacity
           vehicle.label.visible = tagOpacity > 0.01
         }
+        if (vehicle.detectionBox) {
+          const boxMaterial = vehicle.detectionBox.material as THREE.LineBasicMaterial
+          boxMaterial.opacity = trackingOpacity * (vehicle.anomaly ? 0.92 : 0.72)
+          vehicle.detectionBox.visible = boxMaterial.opacity > 0.01
+        }
         if (vehicle.anomalyRing) {
-          const warning = THREE.MathUtils.clamp((scrollProgress - 0.435) / 0.02, 0, 1) * (1 - THREE.MathUtils.clamp((scrollProgress - 0.57) / 0.035, 0, 1))
+          const warning = THREE.MathUtils.clamp((scrollProgress - 0.333) / 0.02, 0, 1) * (1 - THREE.MathUtils.clamp((scrollProgress - 0.48) / 0.035, 0, 1))
           const pulse = (Math.sin(elapsed * 7) + 1) * 0.5
           const ringMaterial = vehicle.anomalyRing.material as THREE.MeshBasicMaterial
           ringMaterial.opacity = warning * (0.34 + pulse * 0.32)
           vehicle.anomalyRing.scale.setScalar(1 + pulse * 0.12)
         }
         if (trail) {
-          const trailVisible = THREE.MathUtils.clamp((scrollProgress - 0.285) / 0.04, 0, 1) * (1 - THREE.MathUtils.clamp((scrollProgress - 0.73) / 0.04, 0, 1))
+          const trailVisible = THREE.MathUtils.clamp((scrollProgress - 0.235) / 0.04, 0, 1) * (1 - THREE.MathUtils.clamp((scrollProgress - 0.74) / 0.04, 0, 1))
           trail.visible = trailVisible > 0.01
           ;(trail.material as THREE.LineBasicMaterial).opacity = trailVisible * 0.72
           const attribute = trail.geometry.getAttribute('position') as THREE.BufferAttribute
@@ -1175,13 +1470,12 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
       const densityIn = THREE.MathUtils.clamp((scrollProgress - 0.18) / 0.16, 0, 1)
       const densityOut = 1 - THREE.MathUtils.clamp((scrollProgress - 0.6) / 0.14, 0, 1)
       densityMaterial.opacity = THREE.MathUtils.damp(densityMaterial.opacity, densityIn * densityOut * 0.3, 5, dt)
-      corridorMaterial.opacity = THREE.MathUtils.damp(corridorMaterial.opacity, THREE.MathUtils.clamp((scrollProgress - 0.77) / 0.06, 0, 1) * 0.9, 4, dt)
-      const emergencyVehicle = vehicles.find((vehicle) => vehicle.emergency)
+      corridorMaterial.opacity = THREE.MathUtils.damp(corridorMaterial.opacity, THREE.MathUtils.clamp((scrollProgress - 0.667) / 0.06, 0, 1) * 0.9, 4, dt)
       corridorGeometry.setDrawRange(0, Math.max(0, Math.floor((emergencyVehicle?.progress ?? 0.19) * 64)))
       corridorNodes.forEach((node, index) => {
         const material = node.material as THREE.MeshBasicMaterial
-        const nodeProgress = 0.78 + index * 0.05
-        const nodeOpacity = THREE.MathUtils.clamp((scrollProgress - nodeProgress) / 0.035, 0, 1) * 0.84
+        const nodeProgress = corridorCrossings[index] ?? 1
+        const nodeOpacity = scrollProgress >= 0.667 && (emergencyVehicle?.progress ?? 0) >= nodeProgress - 0.14 ? 0.84 : 0
         material.opacity = THREE.MathUtils.damp(material.opacity, nodeOpacity, 5, dt)
         const pulse = 1 + 0.08 * (Math.sin(elapsed * 4 + index) + 1) * 0.5
         node.scale.setScalar(pulse)
@@ -1252,6 +1546,7 @@ export function HeroCityScene({ progress }: HeroCitySceneProps) {
       environment?.dispose()
       groundTexture?.dispose()
       signal.dispose()
+      corridorSignals.forEach(({ signal: corridorSignal }) => corridorSignal.dispose())
       const disposedGeometry = new Set<THREE.BufferGeometry>()
       const disposedMaterial = new Set<THREE.Material>()
       const disposedTexture = new Set<THREE.Texture>()

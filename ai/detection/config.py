@@ -19,9 +19,12 @@ REQUIRED_VEHICLE_CLASSES = frozenset({"car", "bus", "truck", "motorcycle"})
 @dataclass(frozen=True)
 class DetectionSettings:
     model_path: str
+    inference_device: str
+    precision: str
     confidence_threshold: float
     iou_threshold: float
     image_size: int
+    live_image_size: int
     max_detections: int
     vehicle_classes: tuple[str, ...]
     temporary_id_prefix: str
@@ -139,6 +142,13 @@ def load_config(path: Path) -> AppConfig:
     if not isinstance(model_path, str) or not model_path.strip():
         raise ConfigurationError("Configuration value 'detection.model_path' must be a non-empty string.")
 
+    inference_device = str(detection.get("device", "auto")).strip().lower()
+    if inference_device not in {"auto", "cpu", "cuda"}:
+        raise ConfigurationError("Configuration value 'detection.device' must be 'auto', 'cpu', or 'cuda'.")
+    precision = str(detection.get("precision", "auto")).strip().lower()
+    if precision not in {"auto", "fp16", "fp32"}:
+        raise ConfigurationError("Configuration value 'detection.precision' must be 'auto', 'fp16', or 'fp32'.")
+
     classes_value = _required(detection, "vehicle_classes", "detection")
     if not isinstance(classes_value, list) or not all(isinstance(name, str) for name in classes_value):
         raise ConfigurationError("Configuration value 'detection.vehicle_classes' must be a list of class names.")
@@ -165,6 +175,9 @@ def load_config(path: Path) -> AppConfig:
     image_size = _integer(_required(detection, "image_size", "detection"), "detection.image_size", minimum=32)
     if image_size > 2048:
         raise ConfigurationError("Configuration value 'detection.image_size' must not exceed 2048 pixels.")
+    live_image_size = _integer(detection.get("live_image_size", min(image_size, 640)), "detection.live_image_size", minimum=32)
+    if live_image_size > 2048:
+        raise ConfigurationError("Configuration value 'detection.live_image_size' must not exceed 2048 pixels.")
     max_detections = _integer(
         _required(detection, "max_detections", "detection"), "detection.max_detections", minimum=1
     )
@@ -238,9 +251,12 @@ def load_config(path: Path) -> AppConfig:
     return AppConfig(
         detection=DetectionSettings(
             model_path=model_path.strip(),
+            inference_device=inference_device,
+            precision=precision,
             confidence_threshold=confidence_threshold,
             iou_threshold=iou_threshold,
             image_size=image_size,
+            live_image_size=live_image_size,
             max_detections=max_detections,
             vehicle_classes=vehicle_classes,
             temporary_id_prefix=temporary_id_prefix.strip(),

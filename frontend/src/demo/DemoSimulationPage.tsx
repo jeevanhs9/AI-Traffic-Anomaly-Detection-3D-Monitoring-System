@@ -37,7 +37,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 setWorkerUrl(workerUrl)
 
 type Theme = 'dark' | 'light'
-type CameraMode = 'OVERVIEW' | 'AMBULANCE' | 'VEHICLE' | 'INTERSECTION' | 'HOTSPOT' | 'LOCATION' | 'CORRIDOR' | 'ROAD_LEVEL' | 'CINEMATIC' | 'TOP_DOWN'
+type CameraMode = 'OVERVIEW' | 'AMBULANCE' | 'HOSPITAL' | 'VEHICLE' | 'INTERSECTION' | 'HOTSPOT' | 'LOCATION' | 'CORRIDOR' | 'ROAD_LEVEL' | 'CINEMATIC' | 'TOP_DOWN'
 
 const DARK_STYLE = (import.meta.env.VITE_MAP_STYLE_URL as string | undefined) || 'https://tiles.openfreemap.org/styles/dark'
 const LIGHT_STYLE = (import.meta.env.VITE_MAP_LIGHT_STYLE_URL as string | undefined) || 'https://tiles.openfreemap.org/styles/positron'
@@ -313,6 +313,7 @@ export function DemoSimulationPage() {
   const mapTheme: Theme = snapshot?.timeOfDay === 'NIGHT' ? 'dark' : theme
   const cameraVehicle = snapshot?.vehicles.find((vehicle) => vehicle.trackId === selectedTrackId)
     ?? snapshot?.vehicles.find((vehicle) => vehicle.id === snapshot.ambulanceId)
+    ?? snapshot?.vehicles.find((vehicle) => vehicle.id === snapshot.ambulanceMission?.vehicleId)
   const cameraDirection = cameraMode === 'ROAD_LEVEL' ? cameraVehicle?.direction ?? '' : ''
   const cameraPresetKey = `${cameraMode}:${selectedTrackId ?? 'none'}:${selectedIntersection}:${overviewRequest}:${cameraDirection}`
   themeRef.current = mapTheme
@@ -343,7 +344,7 @@ export function DemoSimulationPage() {
   }, [])
 
   useEffect(() => {
-    const destination = snapshot?.ambulanceDestination
+    const destination = network?.hospital.position
     if (!map || !destination) {
       hospitalMarkerRef.current?.remove()
       hospitalMarkerRef.current = null
@@ -352,14 +353,19 @@ export function DemoSimulationPage() {
     if (!hospitalMarkerRef.current) {
       const element = document.createElement('div')
       element.setAttribute('role', 'img')
-      element.setAttribute('aria-label', 'Simulated hospital destination')
-      element.style.cssText = 'display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid rgba(255,116,125,.7);border-radius:7px;background:#220e12;color:#fff;font:700 9px ui-sans-serif,system-ui;white-space:nowrap;box-shadow:0 0 16px rgba(255,65,78,.35)'
-      element.innerHTML = '<span style="font-size:15px">✚</span><span>SIMULATED HOSPITAL</span>'
+      element.setAttribute('aria-label', network.hospital.name + ' · simulated emergency department')
+      element.style.cssText = 'display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid rgba(255,116,125,.62);border-radius:7px;background:#182126;color:#f4f7f5;font:700 9px ui-sans-serif,system-ui;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.22)'
+      const icon = document.createElement('span')
+      icon.textContent = '✚'
+      icon.style.fontSize = '15px'
+      const label = document.createElement('span')
+      label.textContent = network.hospital.name.toUpperCase()
+      element.append(icon, label)
       hospitalMarkerRef.current = new Marker({ element, anchor: 'bottom' }).setLngLat([destination.longitude, destination.latitude]).addTo(map)
     } else {
       hospitalMarkerRef.current.setLngLat([destination.longitude, destination.latitude])
     }
-  }, [map, snapshot?.ambulanceDestination?.longitude, snapshot?.ambulanceDestination?.latitude])
+  }, [map, network?.hospital.id, network?.hospital.name, network?.hospital.position.longitude, network?.hospital.position.latitude])
 
   useEffect(() => () => {
     hospitalMarkerRef.current?.remove()
@@ -432,8 +438,10 @@ export function DemoSimulationPage() {
   }, [network, requestCameraPreset, stopCameraAutomation])
 
   const followAmbulance = useCallback((data = snapshotRef.current, automated = false) => {
-    if (!data?.ambulanceId) return
-    const vehicle = data.vehicles.find((item) => item.id === data.ambulanceId)
+    if (!data) return
+    const ambulanceId = data?.ambulanceId ?? data?.ambulanceMission?.vehicleId
+    if (!ambulanceId) return
+    const vehicle = data.vehicles.find((item) => item.id === ambulanceId)
     if (!vehicle) return
     if (!automated) stopCameraAutomation()
     setSelectedRoadId(null)
@@ -602,13 +610,20 @@ export function DemoSimulationPage() {
       }
       return
     }
-    if (cameraMode === 'AMBULANCE' && snapshot.ambulanceId) {
+    if (cameraMode === 'AMBULANCE' && (snapshot.ambulanceId || snapshot.ambulanceMission?.vehicleId)) {
       lastCameraPresetKey.current = ''
-      const ambulance = snapshot.vehicles.find((vehicle) => vehicle.id === snapshot.ambulanceId)
+      const ambulance = snapshot.vehicles.find((vehicle) => vehicle.id === (snapshot.ambulanceId ?? snapshot.ambulanceMission?.vehicleId))
       const now = performance.now()
       if (ambulance && now - lastFollowCameraAt.current >= 650) {
         lastFollowCameraAt.current = now
         map.easeTo({ center: [ambulance.longitude, ambulance.latitude], zoom: Math.min(20.2, Math.max(19.7, map.getZoom())), pitch: 56, duration: 620, essential: true })
+      }
+    } else if (cameraMode === 'HOSPITAL' && network.hospital) {
+      const destination = network.hospital.position
+      const key = 'hospital:' + network.hospital.id + ':' + destination.longitude + ':' + destination.latitude
+      if (key !== lastCameraPresetKey.current) {
+        lastCameraPresetKey.current = key
+        map.easeTo({ center: [destination.longitude, destination.latitude], zoom: 19.1, pitch: 58, bearing: -18, duration: 1_050, essential: true })
       }
     } else if (cameraMode === 'VEHICLE' && selectedTrackId !== null) {
       lastCameraPresetKey.current = ''
@@ -875,13 +890,17 @@ export function DemoSimulationPage() {
   const simulationVehicles = snapshot.vehicles
   const selectedVehicle = simulationVehicles.find((vehicle) => vehicle.trackId === selectedTrackId) ?? null
   const selectedRoadMetrics = selectedRoadId ? snapshot?.roadMetrics[selectedRoadId] ?? null : null
-  const ambulance = simulationVehicles.find((vehicle) => vehicle.id === snapshot?.ambulanceId) ?? null
+  const ambulance = simulationVehicles.find((vehicle) => vehicle.id === snapshot?.ambulanceId)
+    ?? simulationVehicles.find((vehicle) => vehicle.id === snapshot?.ambulanceMission?.vehicleId)
+    ?? null
   const corridorPoints = (snapshot?.corridorIntersectionIds ?? []).flatMap((id) => {
     const signal = snapshot?.signals.find((item) => item.id === id)
     return signal ? [signal.point] : []
   })
   const focusPoint = cameraMode === 'LOCATION'
     ? locationFocus
+    : cameraMode === 'HOSPITAL'
+      ? network?.hospital.position ?? null
     : cameraMode === 'AMBULANCE'
     ? ambulance ? { longitude: ambulance.longitude, latitude: ambulance.latitude } : null
     : cameraMode === 'VEHICLE'
@@ -921,6 +940,8 @@ export function DemoSimulationPage() {
     ? `FOLLOWING · ${selectedVehicle.vehicleType.toUpperCase()} #${selectedVehicle.trackId}`
     : cameraMode === 'AMBULANCE' && ambulance
       ? `FOLLOWING · AMBULANCE #${ambulance.trackId}`
+      : cameraMode === 'HOSPITAL'
+        ? 'HOSPITAL · EMERGENCY DEPARTMENT'
       : cameraMode === 'INTERSECTION' || cameraMode === 'HOTSPOT'
         ? `${cameraMode === 'HOTSPOT' ? 'HOTSPOT · ' : ''}${intersection?.id ?? 'INTERSECTION'}`
         : cameraMode.replace(/_/g, ' ')
@@ -1041,6 +1062,7 @@ export function DemoSimulationPage() {
           <button type="button" className="sim-demo-button sim-demo-button--compact" onClick={() => { stopCameraAutomation(); requestCameraPreset('CINEMATIC') }}>CINEMATIC</button>
           <button type="button" className="sim-demo-button sim-demo-button--compact" disabled={!selectedVehicle} onClick={() => selectedVehicle && onSelectVehicle(selectedVehicle.trackId)}>FOLLOW VEHICLE</button>
           <button type="button" className="sim-demo-button sim-demo-button--compact" disabled={!ambulance} onClick={() => followAmbulance()}>FOLLOW AMBULANCE</button>
+          <button type="button" className="sim-demo-button sim-demo-button--compact" aria-pressed={cameraMode === 'HOSPITAL'} onClick={() => { stopCameraAutomation(); setSelectedTrackId(null); requestCameraPreset('HOSPITAL') }}>HOSPITAL VIEW</button>
           <button type="button" className="sim-demo-button sim-demo-button--compact" onClick={() => { stopCameraAutomation(); setSelectedTrackId(null); requestCameraPreset('INTERSECTION') }}>INTERSECTION</button>
           <button type="button" className="sim-demo-button sim-demo-button--compact" onClick={() => focusHotspot()}>HOTSPOT</button>
           {(cameraMode === 'VEHICLE' || cameraMode === 'AMBULANCE') && <button type="button" className="sim-demo-button sim-demo-button--compact sim-demo-button--warning" onClick={() => { stopCameraAutomation(); requestCameraPreset('OVERVIEW') }}>EXIT FOLLOW</button>}
@@ -1204,6 +1226,32 @@ export function DemoSimulationPage() {
               <button type="button" className="sim-demo-button !min-h-[28px] !px-1 !text-[7px]" onClick={() => onSelectVehicle(selectedVehicle.trackId)}>FOLLOW</button>
             </div>
           </div>}
+          {snapshot?.ambulanceMission && <section data-testid="ambulance-mission" aria-label="Ambulance hospital journey" className="mt-2 rounded-lg border border-red-300/25 bg-red-950/20 px-3 py-2.5 text-[9px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold tracking-wide text-red-200">🚑 EMERGENCY RESPONSE · SIMULATION</span>
+              <span className="shrink-0 rounded-full border border-red-300/25 px-2 py-0.5 text-[8px] font-bold text-red-200">
+                {snapshot.ambulanceMission.status === 'EN_ROUTE' ? 'PRIORITY ACTIVE' : snapshot.ambulanceMission.status}
+              </span>
+            </div>
+            <p className="mt-1 text-[var(--sim-muted)]">{snapshot.hospital.name} · {snapshot.hospital.department} · {snapshot.hospital.availability}</p>
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[var(--sim-muted)]">
+              {snapshot.ambulanceMission.status === 'EN_ROUTE' ? <>
+                <span>Distance remaining <strong className="text-[var(--sim-text)]">{(snapshot.ambulanceMission.distanceRemainingMeters / 1000).toFixed(2)} km</strong></span>
+                <span>ETA <strong className="text-[var(--sim-text)]">~{snapshot.ambulanceMission.etaSeconds ?? '—'} sim s</strong></span>
+                <span>Current road <strong className="text-[var(--sim-text)]">{snapshot.ambulanceMission.currentRoadId ?? '—'}</strong></span>
+                <span>Next signal <strong className="text-[var(--sim-text)]">{snapshot.ambulanceMission.nextIntersectionId ?? 'Hospital approach'}</strong></span>
+              </> : <>
+                <span>Arrival <strong className="text-[var(--sim-text)]">{snapshot.ambulanceMission.status === 'COMPLETED' ? 'CONFIRMED' : 'AT HOSPITAL'}</strong></span>
+                <span>Travel time <strong className="text-[var(--sim-text)]">{snapshot.ambulanceMission.durationSeconds ?? '—'} sim s</strong></span>
+              </>}
+              <span>Route distance <strong className="text-[var(--sim-text)]">{(snapshot.ambulanceMission.routeDistanceMeters / 1000).toFixed(2)} km</strong></span>
+              <span>Corridor <strong className="text-[var(--sim-text)]">{snapshot.ambulanceMission.status === 'EN_ROUTE' ? 'ACTIVE' : snapshot.ambulanceMission.status === 'COMPLETED' ? 'COMPLETED' : 'CLEARING'}</strong></span>
+            </div>
+            <div className="mt-2 flex gap-1.5">
+              <button type="button" className="sim-demo-button !min-h-[28px] flex-1 !px-2 !text-[8px]" onClick={() => followAmbulance()}>FOLLOW AMBULANCE</button>
+              <button type="button" className="sim-demo-button !min-h-[28px] flex-1 !px-2 !text-[8px]" onClick={() => { stopCameraAutomation(); setSelectedTrackId(null); requestCameraPreset('HOSPITAL') }}>HOSPITAL VIEW</button>
+            </div>
+          </section>}
           {selectedRoadId && selectedRoadMetrics && <div className="mt-2 rounded-lg border border-cyan-300/20 bg-cyan-300/[.06] px-3 py-2 text-[9px]">
             <div className="flex items-center justify-between gap-2"><span className="font-semibold">ROAD SEGMENT · {selectedRoadId.replace(/[-_]/g, ' ').toUpperCase()}</span><button type="button" className="text-[var(--sim-muted)] hover:text-white" aria-label="Close road inspector" onClick={() => setSelectedRoadId(null)}>×</button></div>
             <div className="mt-2 grid grid-cols-2 gap-1.5 text-[var(--sim-muted)]">

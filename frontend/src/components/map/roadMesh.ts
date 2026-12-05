@@ -153,13 +153,14 @@ function createGround(network: DemoNetwork, project: LocalRoadProjector, materia
 /** Builds a shared, geographic road surface with curbs, markings and junction paint. */
 export function createRoadScene(network: DemoNetwork, project: LocalRoadProjector, dark = true): THREE.Group {
   const group = new THREE.Group()
-  const ground = createGround(network, project, new THREE.MeshBasicMaterial({ color: dark ? 0x10191e : 0xd7dfe0, side: THREE.DoubleSide }))
+  const ground = createGround(network, project, new THREE.MeshBasicMaterial({ color: dark ? 0x10191e : 0xc2ccc7, side: THREE.DoubleSide }))
   if (ground) group.add(ground)
 
   const sidewalkPositions: number[] = []
   const asphaltPositions: number[] = []
   const curbPositions: number[] = []
   const roadEdgePositions: number[] = []
+  const centerlinePositions: number[] = []
   const lanePositions: number[] = []
   const arrowPositions: number[] = []
   const stopPositions: number[] = []
@@ -181,9 +182,10 @@ export function createRoadScene(network: DemoNetwork, project: LocalRoadProjecto
     appendDashes(roadEdgePositions, points, -(width / 2 - 0.55), 0.11, 0.132, 5.8, 2.4)
 
     const lanes = Math.max(1, Math.min(4, road.lanes))
-    if (road.direction === 'two-way') appendDashes(lanePositions, points, 0, 0.2, 0.13, 4.2, 3.3)
+    if (road.direction === 'two-way') appendDashes(centerlinePositions, points, 0, 0.2, 0.13, 4.2, 3.3)
     for (let lane = 1; lane < lanes; lane += 1) {
-      if (road.direction === 'two-way' && lanes === 2) continue
+      // The yellow two-way center divider must not overlap white separators.
+      if (road.direction === 'two-way' && lane * 2 === lanes) continue
       const offset = -width / 2 + width * lane / lanes
       appendDashes(lanePositions, points, offset, 0.14, 0.13, 3.4, 4.2)
     }
@@ -233,12 +235,13 @@ export function createRoadScene(network: DemoNetwork, project: LocalRoadProjecto
       group.add(mesh)
     }
   }
-  add('simulation-sidewalks', sidewalkPositions, dark ? 0x424c50 : 0xb8c2c4)
+  add('simulation-sidewalks', sidewalkPositions, dark ? 0x424c50 : 0xaebbb7)
   add('simulation-asphalt', asphaltPositions, dark ? 0x20282d : 0x40484c)
   add('simulation-road-edges', roadEdgePositions, dark ? 0xa5b1ae : 0xf7f6ef, 0.7)
   add('simulation-junctions', junctionPositions, dark ? 0x252e33 : 0x465054)
   add('simulation-curbs', curbPositions, dark ? 0x879295 : 0xe3e7e5, 0.72)
-  add('simulation-lane-markings', lanePositions, dark ? 0xe8d486 : 0xf2d45e, 0.62)
+  add('simulation-lane-markings', lanePositions, dark ? 0xe5ebe8 : 0xf4f5f0, 0.62)
+  add('simulation-center-lines', centerlinePositions, dark ? 0xe4bc5a : 0xd9aa45, 0.62)
   add('simulation-turn-arrows', arrowPositions, dark ? 0xdfe6e1 : 0xffffff, 0.66)
   add('simulation-crosswalks', crossingPositions, dark ? 0xe6e8e2 : 0xf8faf5, 0.65)
   add('simulation-stop-lines', stopPositions, 0xffffff, 0.65)

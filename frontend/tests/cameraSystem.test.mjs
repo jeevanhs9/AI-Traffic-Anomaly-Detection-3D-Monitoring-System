@@ -44,6 +44,20 @@ test('camera rotation clamps elevation and shift-drag pan changes the target', (
   assert.ok(pose.pitch <= 1.34)
 })
 
+test('overview and intersection presets frame signals at closer useful angles', () => {
+  const camera = new TrafficCameraController(500)
+  camera.applyPreset('OVERVIEW', 500)
+  let pose
+  for (let index = 0; index < 100; index += 1) pose = camera.update()
+  assert.equal(Number(pose.pitch.toFixed(2)), 0.66)
+  assert.ok(pose.distance >= 500 && pose.distance < 501)
+
+  camera.applyPreset('INTERSECTION', 500)
+  for (let index = 0; index < 100; index += 1) pose = camera.update()
+  assert.ok(pose.distance >= 110 && pose.distance <= 120)
+  assert.equal(Number(pose.pitch.toFixed(2)), 0.76)
+})
+
 test('road-level preset tracks road direction while keeping a safe low camera distance', () => {
   const camera = new TrafficCameraController(500)
   camera.applyPreset('ROAD_LEVEL', 500, 'north')
@@ -56,6 +70,21 @@ test('road-level preset tracks road direction while keeping a safe low camera di
   for (let index = 0; index < 20; index += 1) camera.zoom(-10_000)
   for (let index = 0; index < 100; index += 1) pose = camera.update()
   assert.ok(pose.distance >= 18)
+})
+
+test('hospital preset smoothly frames the destination at a useful approach distance', () => {
+  const camera = new TrafficCameraController(500)
+  const initialDistance = camera.update().distance
+  camera.applyPreset('HOSPITAL', 500)
+
+  const firstTransitionPose = camera.update()
+  assert.ok(firstTransitionPose.distance < initialDistance)
+  assert.ok(firstTransitionPose.distance > 165, 'camera moves toward the hospital instead of teleporting')
+
+  let pose = firstTransitionPose
+  for (let index = 0; index < 100; index += 1) pose = camera.update()
+  assert.ok(pose.distance >= 160 && pose.distance <= 170)
+  assert.ok(Math.abs(pose.pitch - 0.78) < 0.001)
 })
 
 function signal(id, queue) {

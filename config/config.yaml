@@ -1,10 +1,16 @@
 detection:
   model_path: yolo11n.pt
+  # auto selects CUDA after runtime verification and otherwise uses the CPU.
+  device: auto
+  # auto uses FP16 only on a CUDA device; CPU inference remains FP32.
+  precision: auto
   # Keep this at or below tracking.track_low_thresh so ByteTrack receives low-score matches.
   confidence_threshold: 0.08
   iou_threshold: 0.65
   # Larger inference tiles retain detail for distant/small vehicles in traffic footage.
   image_size: 960
+  # Browser live frames use a smaller input for lower latency; offline processing keeps image_size.
+  live_image_size: 640
   max_detections: 500
   vehicle_classes:
     - car
@@ -12,6 +18,7 @@ detection:
     - truck
     - motorcycle
     - bicycle
+    - ambulance
   temporary_id_prefix: TMP
 
 tracking:
@@ -139,6 +146,7 @@ video:
       truck: TRUCKS
       motorcycle: MOTORCYCLES
       bicycle: BICYCLES
+      ambulance: AMBULANCES
 
 logging:
   level: INFO

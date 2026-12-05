@@ -18,11 +18,16 @@ data/videos/*
 !data/videos/.gitkeep
 data/datasets/*
 !data/datasets/.gitkeep
+data/real-world-traffic/videos/*.mp4
+data/real-world-traffic/videos/*.webm
+!data/real-world-traffic/videos/.gitkeep
+data/real-world-traffic/reports/
 data/models/*
 !data/models/.gitkeep
 *.pt
 *.onnx
 runs/
+debug/
 data/logs/
 data/traffic-demo.sqlite3
 data/traffic-demo.sqlite3-shm

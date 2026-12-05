@@ -2,6 +2,7 @@ export type TrafficCameraPreset =
   | 'OVERVIEW'
   | 'TOP_DOWN'
   | 'AMBULANCE'
+  | 'HOSPITAL'
   | 'VEHICLE'
   | 'INTERSECTION'
   | 'HOTSPOT'
@@ -71,12 +72,12 @@ export class TrafficCameraController {
     if (preset === 'OVERVIEW' || preset === 'TOP_DOWN') {
       this.targetDistance = this.clampDistance(initialDistance)
       this.targetYaw = 0.25
-      this.targetPitch = 0.72
+      this.targetPitch = 0.66
       return
     }
     if (preset === 'INTERSECTION' || preset === 'HOTSPOT') {
-      this.targetDistance = this.clampDistance(190)
-      this.targetPitch = 0.82
+      this.targetDistance = this.clampDistance(115)
+      this.targetPitch = 0.76
       return
     }
     if (preset === 'ROAD_LEVEL') {
@@ -95,6 +96,11 @@ export class TrafficCameraController {
     }
     if (preset === 'CORRIDOR') {
       this.targetDistance = this.clampDistance(Math.max(260, initialDistance * 0.88))
+      this.targetPitch = 0.78
+      return
+    }
+    if (preset === 'HOSPITAL') {
+      this.targetDistance = this.clampDistance(165)
       this.targetPitch = 0.78
       return
     }
